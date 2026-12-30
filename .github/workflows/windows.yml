@@ -29,9 +29,9 @@ jobs:
           @echo off
           call "$vcvars"
           if errorlevel 1 exit /b 1
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\build-windows.ps1
           if errorlevel 1 exit /b 1
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-windows.ps1
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\test-windows.ps1
           if errorlevel 1 exit /b 1
           "@ | Set-Content -Encoding Ascii $cmd
           & cmd.exe /d /c $cmd
@@ -82,16 +82,16 @@ jobs:
           retention-days: 7
 
   release:
-    name: Publish v1.0.0
+    name: Publish v1.1.0
     needs: [windows, cross-build]
     # No release privileges for pull requests or forks.
-    if: github.repository == 'ignorantshopping7262/Clickory' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.repository == 'ignorantshopping7262/Clickory' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     timeout-minutes: 10
     concurrency:
-      group: clickory-v1.0.0-release
+      group: clickory-v1.1.0-release
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,17 +106,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.0.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v1.0.0 already exists; no assets will be changed."
+          if gh release view v1.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v1.1.0 already exists; no assets will be changed."
             exit 0
           fi
-          cmp release/v1.0.0/SHA256SUMS.txt release-assets/SHA256SUMS.txt
+          cmp release/v1.1.0/SHA256SUMS.txt release-assets/SHA256SUMS.txt
           (cd release-assets && sha256sum -c SHA256SUMS.txt)
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v1.0.0" >/dev/null 2>&1; then
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v1.1.0" >/dev/null 2>&1; then
             echo "The tag already exists; refusing to publish against an unverified target."
             exit 1
           fi
-          gh release create v1.0.0 release-assets/Clickory.exe release-assets/SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Clickory v1.0.0" \
-            --notes-file release/v1.0.0/NOTES.md --latest
-          gh release view v1.0.0 --repo "$GITHUB_REPOSITORY" --json url,tagName,assets
+          gh release create v1.1.0 release-assets/Clickory.exe release-assets/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Clickory v1.1.0" \
+            --notes-file release/v1.1.0/NOTES.md --latest
+          gh release view v1.1.0 --repo "$GITHUB_REPOSITORY" --json url,tagName,assets

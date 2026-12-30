@@ -44,9 +44,7 @@ enum : int {
     ID_X,
     ID_Y,
     ID_PICK,
-    ID_MODS,
     ID_KEY,
-    ID_THEME,
     ID_START,
     ID_STOP
 };
@@ -305,14 +303,26 @@ unsigned __stdcall workerEntry(void* raw) {
 struct Colors {
     COLORREF background, surface, ink, muted, border, accent, accentText, status, danger;
 };
-Colors palette(bool dark) {
-    if (dark)
-        return {RGB(24, 27, 33),    RGB(35, 40, 49),    RGB(235, 240, 246),
-                RGB(163, 174, 189), RGB(65, 74, 87),    RGB(80, 145, 250),
-                RGB(12, 21, 34),    RGB(100, 211, 154), RGB(255, 135, 135)};
-    return {RGB(247, 249, 252), RGB(255, 255, 255), RGB(31, 40, 55),
-            RGB(79, 92, 111),   RGB(199, 208, 220), RGB(30, 99, 211),
-            RGB(255, 255, 255), RGB(21, 117, 72),   RGB(169, 39, 39)};
+Colors palette() {
+    return {RGB(24, 27, 33),    RGB(35, 40, 49),    RGB(235, 240, 246),
+            RGB(163, 174, 189), RGB(65, 74, 87),    RGB(80, 145, 250),
+            RGB(12, 21, 34),    RGB(100, 211, 154), RGB(255, 135, 135)};
+}
+std::wstring shortcutName(int mods, int vk) {
+    std::wstring name;
+    if (mods & MOD_CONTROL) name += L"Ctrl + ";
+    if (mods & MOD_ALT) name += L"Alt + ";
+    if (mods & MOD_SHIFT) name += L"Shift + ";
+    if (mods & MOD_WIN) name += L"Win + ";
+    if (vk >= VK_F1 && vk <= VK_F24)
+        return name + L"F" + std::to_wstring(vk - VK_F1 + 1);
+    UINT scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX);
+    LONG bits = static_cast<LONG>((scan & 255) << 16);
+    if ((scan >> 8) == 0xE0) bits |= 1 << 24;
+    wchar_t label[64]{};
+    if (scan && GetKeyNameTextW(bits, label, 64))
+        return name + label;
+    return name + L"VK " + std::to_wstring(vk);
 }
 LRESULT CALLBACK LocalEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
     if (msg == WM_COPY || msg == WM_CUT || msg == WM_PASTE || msg == WM_CONTEXTMENU)
@@ -367,17 +377,18 @@ class App {
     HINSTANCE inst;
     Settings saved;
     std::wstring path, status = L"Stopped", detail = L"F6 start / stop  |  F8 emergency stop";
-    Colors colors = palette(false);
+    Colors colors = palette();
     HBRUSH bg = nullptr, surface = nullptr;
     HFONT font = nullptr, titleFont = nullptr;
     UINT dpi = 96, nativeDpi = 96;
     std::vector<Control> controls;
     HWND h{}, m{}, s{}, ms{}, offset{}, button{}, type{}, repeat{}, count{}, position{}, x{}, y{},
-        pick{}, mods{}, key{}, theme{}, start{}, stop{};
+        pick{}, key{}, start{}, stop{};
     Handle cancel;
     Handle worker;
     bool running = false, stopping = false, initializing = true, emergencyRegistered = false,
          activeRegistered = false, loadWarning = false, hasSaved = false;
+    bool binding = false;
     int activeId = HOTKEY_A, registeredMods = 0, registeredKey = 0;
     POINT picked{};
     explicit App(HINSTANCE i) : inst(i) {}
@@ -447,8 +458,6 @@ class App {
         hasSaved = lr == LoadResult::Ok;
         label(L"Clickory", 20, 13, 220, 32, true);
         label(L"Mouse auto-clicker", 20, 44, 280, 20);
-        label(L"Theme", 337, 17, 100, 18);
-        theme = combo(ID_THEME, 337, 36, 107, {L"Light", L"Dark"});
         label(L"Click interval", 20, 78, 420, 23, true);
         label(L"Hours", 20, 106, 94);
         label(L"Minutes", 128, 106, 94);
@@ -476,21 +485,9 @@ class App {
         label(L"Y", 345, 385, 16);
         y = edit(ID_Y, 362, 380, 82, false);
         pick = btn(ID_PICK, L"Pick position", 20, 416, 207, 30);
-        label(L"Start / stop hotkey", 20, 458, 207);
-        mods = combo(ID_MODS, 20, 478, 130,
-                     {L"None", L"Alt", L"Ctrl", L"Ctrl + Alt", L"Shift", L"Alt + Shift",
-                      L"Ctrl + Shift", L"Ctrl+Alt+Shift"});
-        key =
-            combo(ID_KEY, 156, 478, 71,
-                  {L"F1", L"F2", L"F3", L"F4", L"F5", L"F6", L"F7", L"F8", L"F9", L"F10", L"F11"});
-        for (wchar_t c = L'A'; c <= L'Z'; ++c) {
-            wchar_t t[] = {c, 0};
-            SendMessageW(key, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(t));
-        }
-        for (wchar_t c = L'0'; c <= L'9'; ++c) {
-            wchar_t t[] = {c, 0};
-            SendMessageW(key, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(t));
-        }
+        label(L"Start / stop (click to bind)", 20, 458, 207);
+        key = control(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW | BS_NOTIFY,
+                      ID_KEY, 20, 478, 207, 33);
         label(L"Emergency stop: F8", 237, 458, 207);
         start = btn(ID_START, L"Start", 237, 478, 99, 33);
         stop = btn(ID_STOP, L"Stop", 344, 478, 100, 33);
@@ -515,18 +512,6 @@ class App {
         rebuildTheme();
         enableControls();
         fitWindow();
-    }
-    static int indexKey(int vk) {
-        return vk >= 0x70 && vk <= 0x7A ? vk - 0x70
-               : vk >= 'A' && vk <= 'Z' ? 11 + vk - 'A'
-               : vk >= '0' && vk <= '9' ? 37 + vk - '0'
-                                        : 5;
-    }
-    static int fromIndex(int i) {
-        return i >= 0 && i < 11    ? i + 0x70
-               : i >= 11 && i < 37 ? i - 11 + 'A'
-               : i >= 37 && i < 47 ? i - 37 + '0'
-                                   : 0;
     }
     static void setNum(HWND v, int n) {
         SetWindowTextW(v, std::to_wstring(n).c_str());
@@ -561,9 +546,7 @@ class App {
         select(position, t.fixed);
         setNum(x, t.x);
         setNum(y, t.y);
-        select(mods, t.modifiers);
-        select(key, indexKey(t.key));
-        select(theme, t.dark);
+        SetWindowTextW(key, shortcutName(t.modifiers, t.key).c_str());
     }
     bool read(Settings& t, std::wstring& error, bool checkPosition) {
         t = saved;
@@ -571,9 +554,11 @@ class App {
         t.doubleClick = selected(type);
         t.repeat = selected(repeat);
         t.fixed = selected(position);
-        t.modifiers = selected(mods);
-        t.key = fromIndex(selected(key));
-        t.dark = selected(theme);
+        if (activeRegistered) {
+            t.modifiers = registeredMods;
+            t.key = registeredKey;
+        }
+        t.dark = 1;
         if (!getNum(h, t.hours) || !getNum(m, t.minutes) || !getNum(s, t.seconds) ||
             !getNum(ms, t.milliseconds) || !getNum(offset, t.offset)) {
             error = L"Use whole numbers in the interval fields.";
@@ -625,30 +610,33 @@ class App {
         registeredKey = vk;
         return true;
     }
-    void hotkeyChanged() {
-        const int mod = selected(mods), vk = fromIndex(selected(key));
-        if (setHotkey(mod, vk))
-            detail = L"Start/stop hotkey updated.";
-        else {
-            detail = activeRegistered
-                         ? L"Hotkey invalid or already in use; previous hotkey retained."
-                         : L"Hotkey invalid or already in use; select another.";
-            if (activeRegistered) {
-                select(mods, registeredMods);
-                select(key, indexKey(registeredKey));
-            }
+    void endBinding(const wchar_t* message) {
+        binding = false;
+        auto name = activeRegistered ? shortcutName(registeredMods, registeredKey)
+                                     : shortcutName(saved.modifiers, saved.key);
+        SetWindowTextW(key, name.c_str());
+        detail = message;
+        InvalidateRect(hwnd, nullptr, TRUE);
+    }
+    void capture(int vk) {
+        if (clickory::modifierKey(vk))
+            return;
+        auto down = [](int v) { return (GetKeyState(v) & 0x8000) != 0; };
+        int mods = (down(VK_CONTROL) ? MOD_CONTROL : 0) | (down(VK_MENU) ? MOD_ALT : 0) |
+                   (down(VK_SHIFT) ? MOD_SHIFT : 0) |
+                   (down(VK_LWIN) || down(VK_RWIN) ? MOD_WIN : 0);
+        if (setHotkey(mods, vk)) {
+            endBinding(L"Start/stop hotkey updated.");
+            queueSave();
+        } else {
+            endBinding(L"Reserved or in use. Hotkey unchanged.");
         }
-        enableControls();
     }
     void save() {
         Settings t;
         std::wstring ignored;
         if (!read(t, ignored, false))
             return;
-        if (activeRegistered) {
-            t.modifiers = registeredMods;
-            t.key = registeredKey;
-        }
         if (hasSaved && clickory::serialize(t) == clickory::serialize(saved) && !loadWarning)
             return;
         if (saveSettings(path, t)) {
@@ -667,7 +655,7 @@ class App {
     }
     void enableControls() {
         const bool idle = !running && !picker;
-        for (auto v : {h, m, s, ms, offset, button, type, repeat, position, mods, key, theme, pick})
+        for (auto v : {h, m, s, ms, offset, button, type, repeat, position, key, pick})
             EnableWindow(v, idle);
         EnableWindow(count, idle && selected(repeat) == 1);
         EnableWindow(x, idle && selected(position) == 1);
@@ -709,8 +697,7 @@ class App {
         SetWindowPos(hwnd, nullptr, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     void rebuildTheme() {
-        colors = palette(selected(theme) == 1);
-        BOOL dark = selected(theme) == 1;
+        BOOL dark = TRUE;
         if (FAILED(DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark))))
             DwmSetWindowAttribute(hwnd, 19, &dark, sizeof(dark));
         HBRUSH oldBg = bg, oldSurface = surface;
@@ -729,7 +716,7 @@ class App {
             wchar_t name[24]{};
             GetClassNameW(c.hwnd, name, 24);
             if (_wcsicmp(name, L"Edit") == 0 || _wcsicmp(name, L"ComboBox") == 0)
-                SetWindowTheme(c.hwnd, selected(theme) == 1 ? L"" : nullptr, nullptr);
+                SetWindowTheme(c.hwnd, L"", nullptr);
             if (_wcsicmp(name, L"ComboBox") == 0) {
                 SendMessageW(c.hwnd, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), px(21));
                 SendMessageW(c.hwnd, CB_SETITEMHEIGHT, 0, px(21));
@@ -1034,6 +1021,18 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (app->initializing)
             return 0;
         const int id = LOWORD(wp), code = HIWORD(wp);
+        if (id == ID_KEY && !app->running && !app->picker) {
+            if (app->binding && (code == BN_KILLFOCUS || code == BN_CLICKED))
+                app->endBinding(L"Hotkey unchanged.");
+            else if (code == BN_CLICKED) {
+                SetFocus(app->key);
+                app->binding = true;
+                SetWindowTextW(app->key, L"Press a key...");
+                app->detail = L"Press a shortcut or click the button again to cancel.";
+                InvalidateRect(hwnd, nullptr, TRUE);
+            }
+            return 0;
+        }
         if (code == BN_CLICKED) {
             if (id == ID_START)
                 app->begin(true);
@@ -1044,10 +1043,6 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (!app->running && !app->picker) {
             if (code == CBN_SELCHANGE) {
-                if (id == ID_MODS || id == ID_KEY)
-                    app->hotkeyChanged();
-                if (id == ID_THEME)
-                    app->rebuildTheme();
                 if (id == ID_REPEAT || id == ID_POSITION)
                     app->enableControls();
                 app->queueSave();
@@ -1065,6 +1060,11 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_HOTKEY:
+        if (app->binding) {
+            app->endBinding(wp == EMERGENCY_ID ? L"F8 is reserved for emergency stop."
+                                               : L"Hotkey unchanged.");
+            return 0;
+        }
         if (wp == EMERGENCY_ID) {
             app->requestStop();
             if (app->picker)
@@ -1203,6 +1203,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     MSG msg{};
     BOOL result = 0;
     while ((result = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
+        if (app.binding && msg.hwnd == app.key &&
+            (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)) {
+            if (!(msg.lParam & (1LL << 30)))
+                app.capture(static_cast<int>(msg.wParam));
+            continue;
+        }
         if (!app.picker && IsDialogMessageW(hwnd, &msg))
             continue;
         TranslateMessage(&msg);

@@ -20,6 +20,10 @@ try {
       '/DYNAMICBASE','/HIGHENTROPYVA','/NXCOMPAT','/GUARD:CF','/Brepro','/MANIFEST:NO','user32.lib','gdi32.lib','comctl32.lib','uxtheme.lib','dwmapi.lib')
 } finally { Pop-Location }
 if ((Get-Item "$Build\Clickory.exe").Length -ge 2MB) { throw 'Executable exceeds 2 MiB size target.' }
-$Hash = (Get-FileHash "$Build\Clickory.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $bytes = [System.IO.File]::ReadAllBytes("$Build\Clickory.exe")
+    $Hash = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+} finally { $sha.Dispose() }
 Set-Content -LiteralPath "$Build\SHA256SUMS.txt" -Value "$Hash  Clickory.exe" -Encoding Ascii
 Write-Host "Built Clickory.exe (SHA-256 $Hash)"

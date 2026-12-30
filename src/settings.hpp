@@ -20,20 +20,21 @@ struct Settings {
     int repeat = 0, count = 100;
     int fixed = 0, x = 0, y = 0;
     int modifiers = 0, key = 0x75; // F6
-    int dark = 0;
+    int dark = 1;
 };
 inline std::int64_t interval(const Settings& s) {
     return (((std::int64_t{s.hours} * 60 + s.minutes) * 60 + s.seconds) * 1000 + s.milliseconds);
 }
+inline bool modifierKey(int key) {
+    return (key >= 0x10 && key <= 0x12) || key == 0x5B || key == 0x5C ||
+           (key >= 0xA0 && key <= 0xA5);
+}
 inline bool validHotkey(int modifiers, int key) {
-    if (modifiers < 0 || modifiers > 7 || (modifiers == 0 && key == kEmergencyKey))
-        return false;
-    if (key == 0x7B)
-        return false; // F12 is reserved for the debugger
-    if (key >= 0x70 && key <= 0x7A)
-        return true;
-    return (modifiers & (kCtrl | kAlt)) != 0 &&
-           ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9'));
+    // RegisterHotKey decides availability. Exclude mouse buttons, modifiers,
+    // debugger F12, synthetic input codes and the dedicated stop shortcut.
+    return modifiers >= 0 && modifiers <= 15 && key >= 0x03 && key <= 0xFE &&
+           (key == 3 || key >= 8) && !modifierKey(key) && key != 0x7B &&
+           key != 0xE5 && key != 0xE7 && (modifiers || key != kEmergencyKey);
 }
 inline const char* validate(const Settings& s) {
     if (s.hours < 0 || s.hours > kMaxHours || s.minutes < 0 || s.minutes > 59 || s.seconds < 0 ||
@@ -84,7 +85,7 @@ inline constexpr Field fields[] = {{"hours", &Settings::hours},
 inline std::string serialize(const Settings& s) {
     std::string out =
         "# Clickory settings v1\n# button: 0 left, 1 right, 2 middle; repeat_mode: 0 unlimited, 1 "
-        "count\n# hotkey_modifiers: 1 Alt, 2 Ctrl, 4 Shift (combine by addition)\n";
+        "count\n# hotkey_modifiers: 1 Alt, 2 Ctrl, 4 Shift, 8 Win (combine by addition)\n";
     for (auto f : fields)
         out += std::string(f.name) + "=" + std::to_string(s.*(f.member)) + "\n";
     return out;

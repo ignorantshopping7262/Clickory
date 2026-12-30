@@ -57,14 +57,24 @@ int main() {
     s.dark = 1;
     CHECK(!validHotkey(0, kEmergencyKey));
     CHECK(!validHotkey(1, 0x7B));
-    CHECK(!validHotkey(0, 'A'));
-    CHECK(!validHotkey(4, 'A'));
+    CHECK(validHotkey(0, 'A'));
+    CHECK(validHotkey(4, 'A'));
     CHECK(validHotkey(kCtrl, 'A'));
     CHECK(validHotkey(0, 0x70));
-    CHECK(!validHotkey(8, 0x70));
+    CHECK(validHotkey(15, 0x87));
+    CHECK(validHotkey(0, 0x25));
+    CHECK(validHotkey(2, kEmergencyKey));
+    CHECK(!validHotkey(16, 0x70));
+    for (int vk : {0, 1, 2, 0x10, 0x11, 0x12, 0x5B, 0xA5, 255, 256})
+        CHECK(!validHotkey(2, vk));
     s.modifiers = kCtrl | kShift;
     s.key = 'Q';
-    Settings r;
+    Settings legacy = s, r;
+    legacy.dark = 0;
+    CHECK(deserialize(serialize(legacy), r));
+    CHECK(r.dark == 0 && r.key == 'Q' && r.modifiers == (kCtrl | kShift));
+    s.modifiers = 0;
+    s.key = 0x6B; // numpad plus
     auto saved = serialize(s);
     CHECK(deserialize(saved, r));
     CHECK(serialize(r) == saved);
