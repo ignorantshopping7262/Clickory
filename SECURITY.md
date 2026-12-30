@@ -6,7 +6,7 @@ Use the repository’s [private vulnerability reporting](https://github.com/igno
 
 ## Supported versions
 
-The current v1.1.0 release is the supported version. No response-time or security certification is promised.
+The current v1.2.0 release is the supported version. No response-time or security certification is promised.
 
 ## Threat model
 

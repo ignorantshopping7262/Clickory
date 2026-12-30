@@ -1,4 +1,10 @@
-# Clickory v1.1.0 verification
+# Clickory v1.2.0 verification
+
+Windows x64 local settings, engine and native tests passed with GCC 16.2.0. Checked the default window and the enabled repeat count and fixed coordinates at 125% scaling. A separate window-message test checked shortcut changes, reserved-key rejection and settings persistence. These checks did not inject mouse input.
+
+[Candidate CI](https://github.com/ignorantshopping7262/Clickory/actions/runs/52753262000) · [Registered checksum](release/v1.2.0/SHA256SUMS.txt)
+
+## Historical Clickory v1.1.0 verification
 
 Local Windows x64 checks passed with GCC 16.2.0 for settings, engine and native tests. An isolated window-message test on the local build and CI candidate loaded Shift+F6 with a legacy light preference, rejected F12, bound F23 and verified the saved shortcut and dark preference. No mouse input was injected.
 

@@ -19,6 +19,10 @@
 
 The executable is unsigned. Windows may show a SmartScreen warning. Verify its checksum and review the source before deciding to run it; a matching hash does not establish a publisher's identity.
 
+<p align="center">
+  <img src="assets/interface.png" width="464" alt="Clickory with the default 100 ms interval and F6 shortcut">
+</p>
+
 ## Features
 
 | Setting | Options |
@@ -94,7 +98,7 @@ sudo apt install g++-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 g++ python
 python3 scripts/audit-pe.py build/Clickory.exe
 ```
 
-The v1.1.0 release uses GCC 14.2.0 (Debian `14.2.0-19+27+b1`), MinGW-w64 `12.0.0-5` and GNU binutils `2.44-3+12+b1`. The [CI workflow](.github/workflows/windows.yml) pins these packages and checks the release executable against its registered checksum before publishing. Both build methods produce `build/Clickory.exe` and `build/SHA256SUMS.txt`. Different compiler versions or MSVC builds will produce different hashes.
+The v1.2.0 release uses GCC 14.2.0 (Debian `14.2.0-19+27+b1`), MinGW-w64 `12.0.0-5` and GNU binutils `2.44-3+12+b1`. The [CI workflow](.github/workflows/windows.yml) pins these packages and checks the release executable against its registered checksum before publishing. Both build methods produce `build/Clickory.exe` and `build/SHA256SUMS.txt`. Different compiler versions or MSVC builds will produce different hashes.
 
 ## Known limitations
 
