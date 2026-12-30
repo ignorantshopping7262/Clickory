@@ -15,7 +15,7 @@
 2. Place the executable in a writable folder on a local disk, such as a folder in Downloads.
 3. Double-click it. No installation or administrator privileges are required.
 4. Choose an interval, mouse button, click type, and repeat mode. Select the current pointer or use **Pick position** for fixed coordinates.
-5. Press **F6** to start or stop. Press **F8** to stop in an emergency.
+5. Press **F6** (default) to start or stop. Press **F8** to stop in an emergency.
 
 The executable is unsigned. Windows may show a SmartScreen warning. Verify its checksum and review the source before deciding to run it; a matching hash does not establish a publisher's identity.
 
@@ -29,7 +29,7 @@ The executable is unsigned. Windows may show a SmartScreen warning. Verify its c
 | Repeat | Until stopped or a specified number of operations |
 | Position | Current cursor or fixed screen coordinates, with a position picker |
 | Shortcuts | Configurable global start/stop key and dedicated emergency stop |
-| Interface | Light and dark themes, automatic local settings, per-monitor DPI support |
+| Interface | Permanent dark mode, automatic local settings, per-monitor DPI support |
 
 Double-click mode counts two consecutive clicks as one operation. A random offset of 10 ms with a 100 ms interval selects a new interval between 90 and 110 ms for each operation. Set the offset to zero to disable variation.
 
@@ -41,7 +41,9 @@ Double-click mode counts two consecutive clicks as one operation. A random offse
 | F8 (fixed) | Emergency stop |
 | Esc / right click | Cancel the position picker |
 
-Change the start/stop hotkey in the application: F1–F11, or a letter/digit with Ctrl or Alt. F8 alone is reserved for emergency stop. Conflicting hotkeys are rejected. The **Start** button adds a one-second grace period to move the pointer; the first click follows the chosen interval.
+Click the shortcut button while stopped, then press one keyboard key, optionally with Ctrl, Alt, Shift or Win. Click again or move focus away to cancel. F8 alone is reserved for emergency stop and F12 for the debugger. Windows may intercept system shortcuts or reject a binding. A failed change keeps the previous shortcut.
+
+Choose a key you rarely type. The shortcut is global, so a plain letter can start clicking while you type in another app. The **Start** button adds a one-second grace period to move the pointer; the first click follows the chosen interval.
 
 Settings are stored in the plain-text `Clickory.ini` beside the executable. Close Clickory and delete that file to reset preferences. Clicking never resumes automatically on launch.
 
@@ -92,7 +94,7 @@ sudo apt install g++-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 g++ python
 python3 scripts/audit-pe.py build/Clickory.exe
 ```
 
-The v1.0.0 release uses GCC 14.2.0 (Debian `14.2.0-19+27+b1`), MinGW-w64 `12.0.0-5` and GNU binutils `2.44-3+12+b1`. The [CI workflow](.github/workflows/windows.yml) pins these packages and checks the release executable against its registered checksum before publishing. Both build methods produce `build/Clickory.exe` and `build/SHA256SUMS.txt`. Different compiler versions or MSVC builds will produce different hashes.
+The v1.1.0 release uses GCC 14.2.0 (Debian `14.2.0-19+27+b1`), MinGW-w64 `12.0.0-5` and GNU binutils `2.44-3+12+b1`. The [CI workflow](.github/workflows/windows.yml) pins these packages and checks the release executable against its registered checksum before publishing. Both build methods produce `build/Clickory.exe` and `build/SHA256SUMS.txt`. Different compiler versions or MSVC builds will produce different hashes.
 
 ## Known limitations
 

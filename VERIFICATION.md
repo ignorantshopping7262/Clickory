@@ -1,4 +1,10 @@
-# Clickory v1.0.0 — verification
+# Clickory v1.1.0 verification
+
+Local Windows x64 checks passed with GCC 16.2.0 for settings, engine and native tests. An isolated window-message test on the local build and CI candidate loaded Shift+F6 with a legacy light preference, rejected F12, bound F23 and verified the saved shortcut and dark preference. No mouse input was injected.
+
+[Candidate CI](https://github.com/ignorantshopping7262/Clickory/actions/runs/52751539144) passed both build jobs. The 289280-byte MinGW executable passed the PE audit. See the [registered checksum](release/v1.1.0/SHA256SUMS.txt).
+
+## Historical Clickory v1.0.0 — verification
 
 ## Verified in the development environment
 
@@ -24,7 +30,7 @@ The environment was Linux rather than Windows. An attempt to launch Wine with an
 Use an isolated, harmless test window (e.g. a blank Notepad document or a local test webpage). Never test clicks against a sensitive or destructive control. Run on both Windows 10 and Windows 11, x64, as a standard user.
 
 - [ ] Double-click the portable executable: no console, no installer, no elevation prompt; verify app icon.
-- [ ] Verify all fields, keyboard tab navigation, light/dark theme, accessible labels, and normal rendering at 100%, 125%, 150% and 200% DPI.
+- [ ] Verify all fields, keyboard tab navigation, permanent dark mode, accessible labels, and normal rendering at 100%, 125%, 150% and 200% DPI.
 - [ ] Move between monitors with mixed DPI; position picker selects visible points on each, including negative X/Y. Cancel with Escape and right click.
 - [ ] Verify current cursor and fixed X/Y clicking with left, middle and right buttons; a double operation delivers two complete presses.
 - [ ] Test specified count (1, 10, 100) and continuous mode; confirm no overlap after rapid repeat start/stop.

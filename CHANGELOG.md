@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- Click the start/stop shortcut button and press a key with optional modifiers. Existing shortcuts and click settings carry over.
+- Dark mode is always on. Older light-mode settings are accepted and ignored.
+- Fixed SHA-256 generation in the Windows build. CI independently verifies the checksum.
+
 ## 1.0.0
 
 - Introduces a portable, native Windows x64 autoclicker with configurable intervals, optional random variation, three mouse buttons, single/double clicking and repeat modes.
