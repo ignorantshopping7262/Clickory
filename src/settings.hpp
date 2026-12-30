@@ -21,6 +21,7 @@ struct Settings {
     int fixed = 0, x = 0, y = 0;
     int modifiers = 0, key = 0x75; // F6
     int dark = 1;
+    int delay = -1, pinned = 0, tray = 0;
 };
 inline std::int64_t interval(const Settings& s) {
     return (((std::int64_t{s.hours} * 60 + s.minutes) * 60 + s.seconds) * 1000 + s.milliseconds);
@@ -33,8 +34,8 @@ inline bool validHotkey(int modifiers, int key) {
     // RegisterHotKey decides availability. Exclude mouse buttons, modifiers,
     // debugger F12, synthetic input codes and the dedicated stop shortcut.
     return modifiers >= 0 && modifiers <= 15 && key >= 0x03 && key <= 0xFE &&
-           (key == 3 || key >= 8) && !modifierKey(key) && key != 0x7B &&
-           key != 0xE5 && key != 0xE7 && (modifiers || key != kEmergencyKey);
+           (key == 3 || key >= 8) && !modifierKey(key) && key != 0x7B && key != 0xE5 &&
+           key != 0xE7 && (modifiers || key != kEmergencyKey);
 }
 inline const char* validate(const Settings& s) {
     if (s.hours < 0 || s.hours > kMaxHours || s.minutes < 0 || s.minutes > 59 || s.seconds < 0 ||
@@ -49,6 +50,9 @@ inline const char* validate(const Settings& s) {
         return "Repeat count must be between 1 and 1000000000.";
     if (s.fixed < 0 || s.fixed > 1 || s.dark < 0 || s.dark > 1)
         return "Invalid position or theme.";
+    if ((s.delay != -1 && s.delay != 0 && s.delay != 1 && s.delay != 3 && s.delay != 5) ||
+        s.pinned < 0 || s.pinned > 1 || s.tray < 0 || s.tray > 1)
+        return "Invalid countdown or window options.";
     if (!validHotkey(s.modifiers, s.key))
         return "Choose a valid hotkey, different from emergency stop F8.";
     return nullptr;
@@ -81,7 +85,10 @@ inline constexpr Field fields[] = {{"hours", &Settings::hours},
                                    {"y", &Settings::y},
                                    {"hotkey_modifiers", &Settings::modifiers},
                                    {"hotkey_vk", &Settings::key},
-                                   {"dark_theme", &Settings::dark}};
+                                   {"dark_theme", &Settings::dark},
+                                   {"countdown", &Settings::delay},
+                                   {"always_on_top", &Settings::pinned},
+                                   {"minimize_to_tray", &Settings::tray}};
 inline std::string serialize(const Settings& s) {
     std::string out =
         "# Clickory settings v1\n# button: 0 left, 1 right, 2 middle; repeat_mode: 0 unlimited, 1 "
@@ -120,7 +127,9 @@ inline bool deserialize(std::string_view text, Settings& out) {
         if (!found)
             return false;
     }
-    if (seen != (1u << (sizeof(fields) / sizeof(fields[0]))) - 1 || validate(s))
+    constexpr unsigned legacy = (1u << 15) - 1;
+    constexpr unsigned current = (1u << (sizeof(fields) / sizeof(fields[0]))) - 1;
+    if ((seen != legacy && seen != current) || validate(s))
         return false;
     out = s;
     return true;

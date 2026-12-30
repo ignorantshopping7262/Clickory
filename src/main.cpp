@@ -5,12 +5,17 @@
 #define _UNICODE
 #endif
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <commctrl.h>
 #include <uxtheme.h>
 #include <dwmapi.h>
 #include <array>
+#include <atomic>
+#include <shellapi.h>
+#include "updates.hpp"
 #include <cmath>
 #include <memory>
 #include <process.h>
@@ -30,7 +35,7 @@ constexpr wchar_t kClass[] = L"Clickory.Main.1";
 constexpr wchar_t kPickerClass[] = L"Clickory.Picker.1";
 constexpr UINT WM_DONE = WM_APP + 1, WM_PICKED = WM_APP + 2;
 constexpr UINT_PTR SAVE_TIMER = 1;
-constexpr int CLIENT_W = 464, CLIENT_H = 581;
+constexpr int CLIENT_W = 430, CLIENT_H = 510;
 enum : int {
     ID_H = 100,
     ID_M,
@@ -47,8 +52,21 @@ enum : int {
     ID_PICK,
     ID_KEY,
     ID_START,
-    ID_STOP
+    ID_STOP,
+    ID_PROFILES,
+    ID_OPTIONS,
+    ID_DELAY,
+    ID_PRESET = 130,
+    ID_MOUSE = 140,
+    ID_KIND = 143,
+    ID_MODE = 145,
+    ID_TARGET = 147
 };
+constexpr UINT WM_TRAY = WM_APP + 3;
+constexpr UINT_PTR UPDATE_TIMER = 3;
+constexpr UINT_PTR LIVE_TIMER = 2;
+constexpr int speeds[] = {1, 5, 10, 20, 50};
+constexpr int delays[] = {-1, 0, 1, 3, 5};
 constexpr int EMERGENCY_ID = 10, HOTKEY_A = 11, HOTKEY_B = 12;
 
 struct Handle {
@@ -226,13 +244,46 @@ Result makeBatch(const Settings& s, InputBatch& b) {
     }
     return Result::Completed;
 }
-Result inject(const Settings& s) {
+bool ownTarget(const Settings& s, HWND window) {
+    POINT pt{s.x, s.y};
+    if (!s.fixed && !GetCursorPos(&pt))
+        return true;
+    RECT bounds{};
+    if (window && IsWindowVisible(window) && !IsIconic(window)) {
+        if (!GetWindowRect(window, &bounds))
+            return true;
+        InflateRect(&bounds, 2, 2);
+        if (PtInRect(&bounds, pt))
+            return true;
+    }
+    DWORD pid = 0;
+    HWND hit = WindowFromPoint(pt);
+    if (!hit || !GetWindowThreadProcessId(hit, &pid) || pid == GetCurrentProcessId())
+        return true;
+    if (window && !IsWindowVisible(window)) {
+        // Avoid synchronous Explorer IPC on the timing thread. Protect the whole
+        // taskbar and notification overflow when our icon may be present.
+        wchar_t cls[80]{};
+        if (!GetClassNameW(GetAncestor(hit, GA_ROOT), cls, 80))
+            return true;
+        if (!lstrcmpW(cls, L"Shell_TrayWnd") || !lstrcmpW(cls, L"Shell_SecondaryTrayWnd") ||
+            !lstrcmpW(cls, L"NotifyIconOverflowWindow") ||
+            !lstrcmpW(cls, L"TopLevelWindowForOverflowXamlIsland"))
+            return true;
+    }
+    return false;
+}
+Result inject(const Settings& s, HWND window, HANDLE cancel) {
     InputBatch b;
     auto result = makeBatch(s, b);
     if (result != Result::Completed)
         return result;
     // Send balanced down/up events as a single input batch. If partially accepted,
     // a final best-effort release prevents leaving an injected button depressed.
+    if (ownTarget(s, window))
+        return Result::SelfTarget;
+    if (WaitForSingleObject(cancel, 0) != WAIT_TIMEOUT)
+        return Result::Stopped;
     UINT sent = SendInput(b.n, b.events.data(), sizeof(INPUT));
     if (sent != b.n) {
         if (clickory::needsRelease(sent, s.fixed != 0)) {
@@ -245,9 +296,9 @@ Result inject(const Settings& s) {
     }
     return Result::Completed;
 }
-Result waitInterval(HANDLE stop, HANDLE timer, std::int64_t ms) {
+Result waitInterval(HANDLE stop, HANDLE timer, std::int64_t ticks) {
     LARGE_INTEGER due{};
-    due.QuadPart = -ms * 10000LL;
+    due.QuadPart = -ticks;
     if (!SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
         return Result::TimerFailed;
     HANDLE handles[] = {stop, timer};
@@ -257,7 +308,8 @@ Result waitInterval(HANDLE stop, HANDLE timer, std::int64_t ms) {
                                     : Result::TimerFailed;
 }
 using ClickFunction = Result (*)(const Settings&);
-Result runClicks(const Settings& s, HANDLE stop, int grace, ClickFunction click = inject) {
+Result runClicks(const Settings& s, HANDLE stop, int grace, ClickFunction click,
+                 std::atomic_uint64_t* total = nullptr, HWND window = nullptr) {
     Handle timer(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                         TIMER_MODIFY_STATE | SYNCHRONIZE));
     if (!timer)
@@ -284,9 +336,34 @@ Result runClicks(const Settings& s, HANDLE stop, int grace, ClickFunction click 
         } while (r < (0ULL - range) % range);
         return static_cast<std::int64_t>(r % range) - s.offset;
     };
+    LARGE_INTEGER frequency{}, last{};
+    QueryPerformanceFrequency(&frequency);
+    auto wait = [&](std::int64_t ms) {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        // Subtract work since the last wake, but never replay a missed deadline.
+        auto ticks = ms * 10000LL;
+        if (last.QuadPart) {
+            auto elapsed = now.QuadPart - last.QuadPart;
+            auto cost = elapsed > 0 && elapsed < frequency.QuadPart
+                            ? elapsed * 10000000LL / frequency.QuadPart
+                            : 0;
+            if (cost > 0 && cost < ticks / 2)
+                ticks -= cost;
+        }
+        auto result = waitInterval(stop, timer.value, ticks);
+        QueryPerformanceCounter(&last);
+        return result;
+    };
+    auto perform = [&](const Settings& config) {
+        auto result = click ? click(config) : inject(config, window, stop);
+        if (total && result == Result::Completed)
+            total->fetch_add(1 + config.doubleClick, std::memory_order_relaxed);
+        return result;
+    };
     return clickory::runSequence(
-        s, grace, [&](std::int64_t ms) { return waitInterval(stop, timer.value, ms); },
-        [&] { return WaitForSingleObject(stop, 0) != WAIT_TIMEOUT; }, click, jitter);
+        s, grace, wait, [&] { return WaitForSingleObject(stop, 0) != WAIT_TIMEOUT; }, perform,
+        jitter);
 }
 
 struct WorkerArgs {
@@ -294,10 +371,12 @@ struct WorkerArgs {
     HANDLE cancel;
     HWND destination;
     int grace;
+    std::atomic_uint64_t* total;
 };
 unsigned __stdcall workerEntry(void* raw) {
     std::unique_ptr<WorkerArgs> args(static_cast<WorkerArgs*>(raw));
-    auto result = runClicks(args->config, args->cancel, args->grace);
+    auto result =
+        runClicks(args->config, args->cancel, args->grace, nullptr, args->total, args->destination);
     PostMessageW(args->destination, WM_DONE, static_cast<WPARAM>(result), 0);
     return 0;
 }
@@ -305,8 +384,8 @@ struct Colors {
     COLORREF background, surface, ink, muted, border, accent, accentText, status, danger;
 };
 Colors palette() {
-    return {RGB(7, 8, 10),      RGB(21, 23, 28),   RGB(244, 246, 251),
-            RGB(170, 179, 196), RGB(50, 55, 66),   RGB(56, 122, 247),
+    return {RGB(18, 19, 22),    RGB(32, 34, 39),   RGB(244, 246, 251),
+            RGB(170, 179, 196), RGB(50, 55, 66),   RGB(20, 107, 255),
             RGB(255, 255, 255), RGB(75, 227, 168), RGB(255, 112, 121)};
 }
 COLORREF mix(COLORREF a, COLORREF b, double amount) {
@@ -414,13 +493,29 @@ class App {
     std::wstring path, status = L"Stopped", detail = L"F6 start / stop  |  F8 emergency stop";
     Colors colors = palette();
     HBRUSH bg = nullptr, surface = nullptr;
-    HFONT font = nullptr, titleFont = nullptr;
+    HFONT font = nullptr, titleFont = nullptr, metricFont = nullptr;
     UINT dpi = 96, nativeDpi = 96;
     std::vector<Control> controls;
-    std::vector<DWORD> ribbon;
+    std::atomic_uint64_t total{0};
+    uint64_t activeAt = 0, sampleTime = 0, sampleClicks = 0;
+    unsigned cps = 0;
+    int mouse = 0, kind = 0, mode = 0, target = 0;
+    HWND delay{}, profiles{}, options{};
+    bool inTray = false, menuOpen = false;
+    UINT taskbar = RegisterWindowMessageW(L"TaskbarCreated");
+    Handle updateThread;
+    std::shared_ptr<std::wstring> updateResult;
+    static unsigned __stdcall updateEntry(void* raw) {
+        std::unique_ptr<std::shared_ptr<std::wstring>> result(
+            static_cast<std::shared_ptr<std::wstring>*>(raw));
+        try {
+            **result = updates::check();
+        } catch (...) {
+        }
+        return 0;
+    }
     HWND hovered = nullptr;
-    HWND h{}, m{}, s{}, ms{}, offset{}, button{}, type{}, repeat{}, count{}, position{}, x{}, y{},
-        pick{}, key{}, start{}, stop{};
+    HWND h{}, m{}, s{}, ms{}, offset{}, count{}, x{}, y{}, pick{}, key{}, start{}, stop{};
     Handle cancel;
     Handle worker;
     bool running = false, stopping = false, initializing = true, emergencyRegistered = false,
@@ -433,6 +528,8 @@ class App {
         if (cancel)
             SetEvent(cancel.value);
         joinWorker();
+        if (metricFont)
+            DeleteObject(metricFont);
         if (font)
             DeleteObject(font);
         if (titleFont)
@@ -498,40 +595,49 @@ class App {
         auto lr = loadSettings(path, saved);
         loadWarning = (lr == LoadResult::Invalid || lr == LoadResult::Unavailable);
         hasSaved = lr == LoadResult::Ok;
-        label(L"Click interval", 20, 74, 114, 22, true);
-        label(L"Hours", 20, 102, 98);
-        label(L"Minutes", 128, 102, 98);
-        label(L"Seconds", 236, 102, 98);
-        label(L"Milliseconds", 344, 102, 100);
-        h = edit(ID_H, 20, 123, 100);
-        m = edit(ID_M, 128, 123, 100);
-        s = edit(ID_S, 236, 123, 100);
-        ms = edit(ID_MS, 344, 123, 100);
-        label(L"Random offset (± ms, 0 = off)", 20, 168, 300);
-        offset = edit(ID_OFFSET, 344, 162, 100);
-        label(L"Mouse action", 20, 205, 120, 22, true);
-        label(L"Button", 20, 233, 205);
-        label(L"Click type", 237, 233, 207);
-        button = combo(ID_BUTTON, 20, 254, 207, {L"Left", L"Right", L"Middle"});
-        type = combo(ID_TYPE, 237, 254, 207, {L"Single", L"Double"});
-        label(L"Repeat", 20, 293, 205);
-        repeat = combo(ID_REPEAT, 20, 314, 207, {L"Until stopped", L"Specified count"});
-        label(L"Count", 237, 293, 207);
-        count = edit(ID_COUNT, 237, 314, 207);
-        label(L"Cursor position", 20, 358, 136, 22, true);
-        position = combo(ID_POSITION, 20, 388, 207, {L"Current cursor", L"Fixed coordinates"});
-        label(L"X", 237, 394, 15);
-        x = edit(ID_X, 254, 388, 84, false);
-        label(L"Y", 345, 394, 15);
-        y = edit(ID_Y, 362, 388, 82, false);
-        pick = btn(ID_PICK, L"Pick position", 20, 427, 207, 31);
-        label(L"Emergency stop: F8", 237, 434, 207);
-        label(L"Start / stop (click to bind)", 20, 471, 207);
-        key = control(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW | BS_NOTIFY, ID_KEY, 20, 493, 207,
-                      36);
-        start = btn(ID_START, L"Start", 237, 493, 99, 36);
-        stop = btn(ID_STOP, L"Stop", 344, 493, 100, 36);
+        profiles = btn(ID_PROFILES, L"Profiles", 247, 12, 78, 29);
+        options = btn(ID_OPTIONS, L"Options", 332, 12, 82, 29);
+        label(L"CPS", 16, 106, 46);
+        for (int i = 0; i < 5; ++i)
+            btn(ID_PRESET + i, std::to_wstring(speeds[i]).c_str(), 68 + i * 70, 100, 66, 29);
+        label(L"Hours", 16, 138, 88);
+        label(L"Minutes", 117, 138, 90);
+        label(L"Seconds", 218, 138, 90);
+        label(L"Milliseconds", 319, 138, 95);
+        h = edit(ID_H, 16, 158, 95);
+        m = edit(ID_M, 117, 158, 95);
+        s = edit(ID_S, 218, 158, 95);
+        ms = edit(ID_MS, 319, 158, 95);
+        label(L"Jitter (ms)", 16, 203, 95);
+        offset = edit(ID_OFFSET, 112, 197, 92);
+        label(L"Countdown", 218, 203, 94);
+        delay = combo(ID_DELAY, 310, 197, 104, {L"Auto", L"Off", L"1 sec", L"3 sec", L"5 sec"});
+        label(L"Mouse button", 16, 241, 185);
+        label(L"Click type", 233, 241, 175);
+        btn(ID_MOUSE, L"Left", 16, 262, 64, 30);
+        btn(ID_MOUSE + 1, L"Right", 82, 262, 64, 30);
+        btn(ID_MOUSE + 2, L"Middle", 148, 262, 70, 30);
+        btn(ID_KIND, L"Single", 233, 262, 89, 30);
+        btn(ID_KIND + 1, L"Double", 324, 262, 90, 30);
+        label(L"Repeat", 16, 310, 65);
+        btn(ID_MODE, L"Until stopped", 85, 304, 123, 31);
+        btn(ID_MODE + 1, L"Count", 210, 304, 80, 31);
+        count = edit(ID_COUNT, 297, 304, 117);
+        label(L"Target", 16, 350, 65);
+        btn(ID_TARGET, L"Cursor", 85, 344, 75, 31);
+        btn(ID_TARGET + 1, L"Fixed", 162, 344, 65, 31);
+        label(L"X", 235, 350, 14);
+        x = edit(ID_X, 250, 344, 69, false);
+        label(L"Y", 330, 350, 14);
+        y = edit(ID_Y, 345, 344, 69, false);
+        pick = btn(ID_PICK, L"Pick position", 297, 383, 117, 29);
+        label(L"Hotkey", 16, 390, 72);
+        key = control(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW | BS_NOTIFY, ID_KEY, 85, 383, 205,
+                      29);
+        start = btn(ID_START, L"Start", 16, 425, 196, 38);
+        stop = btn(ID_STOP, L"Stop", 218, 425, 196, 38);
         apply(saved);
+        pin();
         cancel.value = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         emergencyRegistered =
             RegisterHotKey(hwnd, EMERGENCY_ID, MOD_NOREPEAT, clickory::kEmergencyKey) != FALSE;
@@ -547,7 +653,7 @@ class App {
         else if (loadWarning)
             detail = L"Settings unavailable or invalid; defaults restored.";
         else
-            detail = L"Start gives you one second to move the cursor.";
+            detail = L"Auto delay: 1 s with Start, instant with the hotkey.";
         initializing = false;
         rebuildTheme();
         enableControls();
@@ -579,21 +685,25 @@ class App {
         setNum(s, t.seconds);
         setNum(ms, t.milliseconds);
         setNum(offset, t.offset);
-        select(button, t.button);
-        select(type, t.doubleClick);
-        select(repeat, t.repeat);
+        mouse = t.button;
+        kind = t.doubleClick;
+        mode = t.repeat;
+        for (int i = 0; i < 5; ++i)
+            if (delays[i] == t.delay)
+                select(delay, i);
         setNum(count, t.count);
-        select(position, t.fixed);
+        target = t.fixed;
         setNum(x, t.x);
         setNum(y, t.y);
         SetWindowTextW(key, shortcutName(t.modifiers, t.key).c_str());
     }
     bool read(Settings& t, std::wstring& error, bool checkPosition) {
         t = saved;
-        t.button = selected(button);
-        t.doubleClick = selected(type);
-        t.repeat = selected(repeat);
-        t.fixed = selected(position);
+        t.button = mouse;
+        t.doubleClick = kind;
+        t.repeat = mode;
+        t.fixed = target;
+        t.delay = delays[std::clamp(selected(delay), 0, 4)];
         if (activeRegistered) {
             t.modifiers = registeredMods;
             t.key = registeredKey;
@@ -693,13 +803,220 @@ class App {
         if (!initializing)
             SetTimer(hwnd, SAVE_TIMER, 500, nullptr);
     }
+    void pin() {
+        SetWindowPos(hwnd, saved.pinned ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    bool trayIcon(DWORD operation) {
+        NOTIFYICONDATAW data{};
+        data.cbSize = sizeof(data);
+        data.hWnd = hwnd;
+        data.uID = 1;
+        data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        data.uCallbackMessage = WM_TRAY;
+        data.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+        lstrcpynW(data.szTip, running ? L"Clickory active - F8 stops" : L"Clickory - Stopped", 128);
+        return Shell_NotifyIconW(operation, &data) != FALSE;
+    }
+    void restore() {
+        if (inTray)
+            trayIcon(NIM_DELETE);
+        inTray = false;
+        ShowWindow(hwnd, SW_RESTORE);
+        SetForegroundWindow(hwnd);
+    }
+    std::wstring slotPath(int slot) const {
+        return path.empty() ? L""
+                            : path.substr(0, path.size() - 4) + L".profile" +
+                                  std::to_wstring(slot) + L".ini";
+    }
+    void profile(int slot, bool store) {
+        if (slot < 1 || slot > 3 || running || picker)
+            return;
+        Settings t;
+        if (store) {
+            if (read(t, detail, false))
+                detail = saveSettings(slotPath(slot), t) ? L"Saved profile " + std::to_wstring(slot)
+                                                         : L"Could not save this profile.";
+        } else if (loadSettings(slotPath(slot), t) != LoadResult::Ok) {
+            detail = L"Profile empty or invalid.";
+        } else if (!setHotkey(t.modifiers, t.key)) {
+            detail = L"Profile hotkey unavailable. Settings unchanged.";
+        } else {
+            apply(t);
+            enableControls();
+            queueSave();
+            detail = L"Loaded profile " + std::to_wstring(slot);
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+    void checkUpdates() {
+        if (updateThread || running || picker)
+            return;
+        detail = L"Checking GitHub and verifying the release in memory...";
+        updateResult = std::make_shared<std::wstring>(L"Update check failed.");
+        auto result = new std::shared_ptr<std::wstring>(updateResult);
+        if (SetTimer(hwnd, UPDATE_TIMER, 150, nullptr))
+            updateThread.value = reinterpret_cast<HANDLE>(
+                _beginthreadex(nullptr, 0, updateEntry, result, 0, nullptr));
+        if (!updateThread) {
+            delete result;
+            KillTimer(hwnd, UPDATE_TIMER);
+            detail = L"Could not start the update check.";
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+    std::array<std::wstring, 10> menuLabels;
+    void drawMenu(const DRAWITEMSTRUCT& d) {
+        if (d.itemID >= menuLabels.size())
+            return;
+        auto r = d.rcItem;
+        auto dc = d.hDC;
+        bool disabled = (d.itemState & (ODS_DISABLED | ODS_GRAYED)) != 0;
+        bool selected = !disabled && (d.itemState & ODS_SELECTED);
+        SetDCBrushColor(dc, selected ? RGB(25, 65, 123) : colors.surface);
+        FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, disabled ? colors.muted : colors.ink);
+        auto old = SelectObject(dc, font);
+        r.left += px(11);
+        if (d.itemState & ODS_CHECKED)
+            DrawTextW(dc, L"\u2713", -1, &r, DT_SINGLELINE | DT_VCENTER);
+        r.left += px(21);
+        DrawTextW(dc, menuLabels[d.itemID].c_str(), -1, &r,
+                  DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        SelectObject(dc, old);
+    }
+    void menu(bool slots) {
+        if (menuOpen || picker || running)
+            return;
+        HMENU popup = CreatePopupMenu();
+        if (!popup)
+            return;
+        MENUINFO info{};
+        info.cbSize = sizeof(info);
+        info.fMask = MIM_BACKGROUND;
+        info.hbrBack = surface;
+        SetMenuInfo(popup, &info);
+        auto item = [&](UINT flags, UINT id, const wchar_t* name) {
+            menuLabels[id] = name;
+            AppendMenuW(popup, flags | MF_OWNERDRAW, id, nullptr);
+        };
+        if (slots) {
+            for (int i = 1; i <= 3; ++i) {
+                Settings t;
+                bool ok = loadSettings(slotPath(i), t) == LoadResult::Ok;
+                auto line = L"Load profile " + std::to_wstring(i) +
+                            (ok ? L"   /   " + std::to_wstring(clickory::interval(t)) + L" ms"
+                                : L"   (empty)");
+                item(ok ? MF_STRING : MF_GRAYED, i, line.c_str());
+            }
+            AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
+            for (int i = 1; i <= 3; ++i)
+                item(MF_STRING, i + 3, (L"Save to profile " + std::to_wstring(i)).c_str());
+        } else {
+            item(saved.pinned ? MF_CHECKED : MF_STRING, 7, L"Always on top");
+            item(saved.tray ? MF_CHECKED : MF_STRING, 8, L"Minimize to tray");
+            AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
+            item(updateThread ? MF_GRAYED : MF_STRING, 9, L"Check GitHub for updates...");
+        }
+        RECT r{};
+        GetWindowRect(slots ? profiles : options, &r);
+        menuOpen = true;
+        int choice = TrackPopupMenu(popup, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_NONOTIFY, r.right,
+                                    r.bottom, 0, hwnd, nullptr);
+        DestroyMenu(popup);
+        menuOpen = false;
+        option(choice);
+    }
+    void option(int choice) {
+        if (choice >= 1 && choice <= 6)
+            profile((choice - 1) % 3 + 1, choice > 3);
+        if (choice == 7 || choice == 8) {
+            if (choice == 7) {
+                saved.pinned = !saved.pinned;
+                pin();
+            } else
+                saved.tray = !saved.tray;
+            hasSaved = false;
+            queueSave();
+        }
+        if (choice == 9)
+            checkUpdates();
+    }
+    bool chosen(int id) {
+        if (id >= ID_PRESET && id < ID_PRESET + 5) {
+            int a, b, c, d;
+            return getNum(h, a) && getNum(m, b) && getNum(s, c) && getNum(ms, d) && !a && !b &&
+                   c >= 0 && c <= 1 && d >= 0 && d < 1000 &&
+                   c * 1000 + d == 1000 / speeds[id - ID_PRESET];
+        }
+        return id == ID_MOUSE + mouse || id == ID_KIND + kind || id == ID_MODE + mode ||
+               id == ID_TARGET + target;
+    }
+    void segment(int id) {
+        if (running || picker)
+            return;
+        if (id >= ID_PRESET && id < ID_PRESET + 5) {
+            int period = 1000 / speeds[id - ID_PRESET];
+            setNum(h, 0);
+            setNum(m, 0);
+            setNum(s, period / 1000);
+            setNum(ms, period % 1000);
+            int jitter;
+            if (!getNum(offset, jitter) || jitter >= period) {
+                setNum(offset, 0);
+                detail = L"Jitter reset to fit the new interval.";
+            }
+        } else if (id >= ID_MOUSE && id < ID_KIND)
+            mouse = id - ID_MOUSE;
+        else if (id >= ID_KIND && id < ID_MODE)
+            kind = id - ID_KIND;
+        else if (id >= ID_MODE && id < ID_TARGET)
+            mode = id - ID_MODE;
+        else if (id >= ID_TARGET && id < ID_TARGET + 2)
+            target = id - ID_TARGET;
+        if (id >= ID_MOUSE && id < ID_MODE)
+            detail = kind ? L"Double sends two clicks per interval. CPS presets set intervals."
+                          : L"Single sends one click per interval.";
+        queueSave();
+        enableControls();
+    }
+    void refresh() {
+        if (!running)
+            return;
+        auto now = GetTickCount64(), n = static_cast<ULONGLONG>(total.load());
+        if (!stopping && status == L"Starting" && now >= activeAt) {
+            status = L"Running";
+            detail = L"F8 stops clicking.";
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        if (now >= sampleTime + 1000) {
+            cps = static_cast<unsigned>(((n - sampleClicks) * 1000 + (now - sampleTime) / 2) /
+                                        (now - sampleTime));
+            sampleTime = now;
+            sampleClicks = n;
+        } else if (now >= activeAt)
+            return;
+        if (inTray || IsIconic(hwnd))
+            return;
+        RECT strip{0, 0, px(CLIENT_W), px(90)};
+        InvalidateRect(hwnd, &strip, FALSE);
+    }
     void enableControls() {
+        if (inTray)
+            trayIcon(NIM_MODIFY);
         const bool idle = !running && !picker;
-        for (auto v : {h, m, s, ms, offset, button, type, repeat, position, key, pick})
-            EnableWindow(v, idle);
-        EnableWindow(count, idle && selected(repeat) == 1);
-        EnableWindow(x, idle && selected(position) == 1);
-        EnableWindow(y, idle && selected(position) == 1);
+        for (auto& c : controls) {
+            int id = GetDlgCtrlID(c.hwnd);
+            if (id && id != ID_START && id != ID_STOP)
+                EnableWindow(c.hwnd, idle);
+            if (id >= ID_PRESET)
+                InvalidateRect(c.hwnd, nullptr, FALSE);
+        }
+        EnableWindow(count, idle && mode);
+        EnableWindow(x, idle && target);
+        EnableWindow(y, idle && target);
         EnableWindow(start, idle && cancel && emergencyRegistered && activeRegistered);
         EnableWindow(stop, running && !stopping);
         InvalidateRect(hwnd, nullptr, TRUE);
@@ -749,6 +1066,11 @@ class App {
         font = CreateFontW(-px(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                            DEFAULT_PITCH, L"Segoe UI");
+        if (metricFont)
+            DeleteObject(metricFont);
+        metricFont = CreateFontW(-px(24), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                 CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         titleFont = CreateFontW(-px(16), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                 DEFAULT_PITCH, L"Segoe UI");
@@ -776,7 +1098,7 @@ class App {
         InvalidateRect(hwnd, nullptr, TRUE);
     }
     void begin(bool buttonStart) {
-        if (running || picker || !cancel || !emergencyRegistered)
+        if (running || picker || menuOpen || binding || !cancel || !emergencyRegistered)
             return;
         Settings t;
         std::wstring error;
@@ -798,14 +1120,19 @@ class App {
         }
         running = true;
         stopping = false;
-        status = L"Running";
-        detail =
-            buttonStart ? L"Move the cursor now. F8 stops immediately." : L"F8 emergency stop.";
+        const int grace = t.delay < 0 ? (buttonStart ? 1000 : 0) : t.delay * 1000;
+        total = 0;
+        cps = 0;
+        sampleClicks = 0;
+        sampleTime = activeAt = GetTickCount64() + grace;
+        status = grace ? L"Starting" : L"Running";
+        detail = grace ? L"Move the pointer outside Clickory. F8 cancels." : L"F8 stops clicking.";
+        SetTimer(hwnd, LIVE_TIMER, 100, nullptr);
         enableControls();
         try {
             // Immutable settings snapshot; only UI thread owns both handles.
-            auto args = std::make_unique<WorkerArgs>(
-                WorkerArgs{t, cancel.value, hwnd, buttonStart ? 1000 : 0});
+            auto args =
+                std::make_unique<WorkerArgs>(WorkerArgs{t, cancel.value, hwnd, grace, &total});
             WorkerArgs* raw = args.release();
             auto thread = _beginthreadex(nullptr, 0, workerEntry, raw, 0, nullptr);
             if (!thread) {
@@ -814,6 +1141,7 @@ class App {
             }
             worker.value = reinterpret_cast<HANDLE>(thread);
         } catch (...) {
+            KillTimer(hwnd, LIVE_TIMER);
             running = false;
             status = L"Stopped";
             detail = L"Unable to start the click worker.";
@@ -831,6 +1159,8 @@ class App {
     }
     void finished(Result result) {
         joinWorker();
+        KillTimer(hwnd, LIVE_TIMER);
+        cps = 0;
         running = false;
         stopping = false;
         status = L"Stopped";
@@ -840,6 +1170,9 @@ class App {
             break;
         case Result::Stopped:
             detail = L"Stopped safely.";
+            break;
+        case Result::SelfTarget:
+            detail = L"Unsafe target. Move outside Clickory or change the target.";
             break;
         case Result::InputBlocked:
             detail = L"Windows blocked input. Elevated apps may reject Clickory.";
@@ -870,7 +1203,7 @@ class App {
         if (accepted) {
             setNum(x, picked.x);
             setNum(y, picked.y);
-            select(position, 1);
+            target = 1;
             queueSave();
         }
         ShowWindow(hwnd, SW_SHOW);
@@ -880,9 +1213,14 @@ class App {
     }
     void paint() {
         PAINTSTRUCT ps{};
-        HDC dc = BeginPaint(hwnd, &ps);
+        HDC screen = BeginPaint(hwnd, &ps);
         RECT client{};
         GetClientRect(hwnd, &client);
+        HDC buffer = CreateCompatibleDC(screen);
+        HBITMAP image =
+            buffer ? CreateCompatibleBitmap(screen, client.right, client.bottom) : nullptr;
+        HGDIOBJ previous = image ? SelectObject(buffer, image) : nullptr;
+        HDC dc = previous ? buffer : screen;
         FillRect(dc, &client, bg ? bg : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1));
         auto oldFont = SelectObject(dc, font);
         SetBkMode(dc, TRANSPARENT);
@@ -893,83 +1231,61 @@ class App {
                          px(c.y - 6) + px(31)};
                 panel(dc, box, px(7), colors.background, colors.surface,
                       GetFocus() == c.hwnd ? colors.accent : colors.border);
-            } else if (c.large) {
-                RECT rule{px(c.x + c.w), px(c.y + 11), px(444), px(c.y + 11) + 1};
-                SetDCBrushColor(dc, RGB(38, 42, 52));
-                FillRect(dc, &rule, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
             }
         }
         drawHeader(dc);
         SetTextColor(dc, colors.muted);
-        RECT info{px(20), px(536), px(444), px(579)};
+        RECT info{px(16), px(469), px(414), px(509)};
         DrawTextW(dc, detail.c_str(), -1, &info, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
         SelectObject(dc, oldFont);
+        if (previous) {
+            BitBlt(screen, 0, 0, client.right, client.bottom, buffer, 0, 0, SRCCOPY);
+            SelectObject(buffer, previous);
+        }
+        if (image)
+            DeleteObject(image);
+        if (buffer)
+            DeleteDC(buffer);
         EndPaint(hwnd, &ps);
     }
     void drawHeader(HDC dc) {
-        const int width = px(CLIENT_W), height = px(68);
-        // A fading ribbon behind the wordmark. Render at the current monitor resolution.
-        RECT header{0, 0, width, height};
-        if (!RectVisible(dc, &header))
-            return;
-        {
-            if (ribbon.size() != static_cast<size_t>(width * height)) {
-                ribbon.resize(width * height);
-                for (int i = 0; i < width; ++i) {
-                    double u = double(i) / width;
-                    double wave = std::sin(10 * u - 3);
-                    double fade = std::sin(3.14159 * std::clamp((u - .23) / .49, 0., 1.));
-                    for (int j = 0; j < height; ++j) {
-                        double v = double(j) / height;
-                        double dist = (v - .45 - .23 * wave) / (.21 + .12 * std::cos(12 * u));
-                        double band = 1 / (1 + dist * dist);
-                        double light = .23 * band;
-                        for (int line = -3; line <= 3; ++line)
-                            light += .32 * std::max(0., 1 - std::abs(dist - line * .24) * 10);
-                        auto c = mix(colors.background, colors.accent,
-                                     light * fade * fade * 4 * v * (1 - v));
-                        ribbon[j * width + i] = RGB(GetBValue(c), GetGValue(c), GetRValue(c));
-                    }
-                }
-            }
-            BITMAPINFO bi{};
-            bi.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
-            SetDIBitsToDevice(dc, 0, 0, width, height, 0, 0, 0, height, ribbon.data(), &bi,
-                              DIB_RGB_COLORS);
+        const auto now = GetTickCount64();
+        bool waiting = running && !stopping && now < activeAt;
+        auto tone = waiting                                ? RGB(255, 191, 69)
+                    : stopping || status == L"Unavailable" ? colors.danger
+                    : running                              ? colors.status
+                                                           : colors.muted;
+        auto text = [&](int a, int b, int w, int hgt, const std::wstring& str, COLORREF color,
+                        HFONT face, UINT align = DT_LEFT) {
+            auto old = SelectObject(dc, face);
+            SetTextColor(dc, color);
+            RECT r{px(a), px(b), px(a + w), px(b + hgt)};
+            DrawTextW(dc, str.c_str(), -1, &r,
+                      DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | align);
+            SelectObject(dc, old);
+        };
+        RECT dot{px(17), px(22), px(27), px(32)};
+        panel(dc, dot, px(5), colors.background, tone, tone);
+        auto state = waiting
+                         ? L"Starting in " + std::to_wstring((activeAt - now + 999) / 1000) + L" s"
+                     : running && !stopping ? std::wstring(L"Running")
+                                            : status;
+        text(36, 10, 200, 32, state, tone, titleFont);
+        text(16, 51, 70, 34, L"Live CPS", colors.muted, font);
+        text(84, 49, 95, 36, std::to_wstring(cps), colors.ink, metricFont);
+        text(210, 49, 143, 36, std::to_wstring(total.load()), colors.ink, metricFont, DT_RIGHT);
+        text(361, 51, 55, 34, L"Clicks", colors.muted, font);
+        SetDCBrushColor(dc, colors.border);
+        for (int line : {90, 234, 418}) {
+            RECT rule{px(16), px(line), px(414), px(line) + 1};
+            FillRect(dc, &rule, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         }
-        HICON icon = static_cast<HICON>(
-            LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, px(36), px(36), LR_DEFAULTCOLOR));
-        if (icon) {
-            DrawIconEx(dc, px(20), px(16), icon, px(36), px(36), 0, nullptr, DI_NORMAL);
-            DestroyIcon(icon);
-        }
-        HFONT brand = CreateFontW(-px(24), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                  OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                  DEFAULT_PITCH, L"Segoe UI");
-        auto old = SelectObject(dc, brand);
-        SetTextColor(dc, colors.ink);
-        RECT name{px(66), 0, px(207), height};
-        DrawTextW(dc, L"Clickory", -1, &name, DT_SINGLELINE | DT_VCENTER);
-        SelectObject(dc, old);
-        DeleteObject(brand);
-        COLORREF tone = status == L"Unavailable" ? colors.danger
-                        : running && !stopping   ? colors.status
-                                                 : colors.muted;
-        RECT badge{px(329), px(19), px(444), px(49)};
-        panel(dc, badge, px(15), colors.background, colors.surface, colors.border);
-        RECT dot{px(341), px(30), px(349), px(38)};
-        panel(dc, dot, px(4), colors.surface, tone, tone);
-        SetTextColor(dc, tone);
-        badge.left += px(23);
-        badge.right -= px(6);
-        DrawTextW(dc, status.c_str(), -1, &badge, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
     }
     static LRESULT CALLBACK fieldProc(HWND v, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
                                       DWORD_PTR data) {
         auto& app = *reinterpret_cast<App*>(data);
         int controlId = GetDlgCtrlID(v);
-        bool comboBox = controlId == ID_BUTTON || controlId == ID_TYPE || controlId == ID_REPEAT ||
-                        controlId == ID_POSITION;
+        bool comboBox = controlId == ID_DELAY;
         if (msg == WM_MOUSEMOVE && app.hovered != v) {
             TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, v, 0};
             if (TrackMouseEvent(&track)) {
@@ -1036,6 +1352,7 @@ class App {
     }
     void drawField(HDC dc, HWND v, RECT r, bool isButton, bool pressed) {
         bool enabled = IsWindowEnabled(v);
+        bool active = chosen(GetDlgCtrlID(v));
         bool primary = v == start && enabled;
         COLORREF fill = primary                ? colors.accent
                         : v == stop && enabled ? RGB(135, 38, 53)
@@ -1043,6 +1360,11 @@ class App {
         COLORREF edge = GetFocus() == v ? RGB(120, 179, 255)
                         : primary       ? RGB(99, 161, 255)
                                         : colors.border;
+        if (active) {
+            fill = RGB(25, 51, 86);
+            if (GetFocus() != v)
+                edge = RGB(45, 115, 208);
+        }
         if (enabled && (pressed || hovered == v)) {
             fill = mix(fill, colors.ink, pressed ? .17 : .075);
             edge = mix(edge, colors.ink, .2);
@@ -1055,6 +1377,25 @@ class App {
                                                  : colors.ink);
         wchar_t text[100]{};
         GetWindowTextW(v, text, 100);
+        if (v == stop) {
+            int mid = r.right / 2;
+            RECT cap{mid + px(7), px(7), mid + px(46), r.bottom - px(7)};
+            panel(dc, cap, px(4), fill, RGB(44, 48, 56), RGB(71, 78, 91));
+            SelectObject(dc, font);
+            SetTextColor(dc, colors.ink);
+            DrawTextW(dc, L"F8", -1, &cap, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+            SelectObject(dc, titleFont);
+            r.right -= px(48);
+        }
+        if (v == key && !binding) {
+            SIZE size{};
+            GetTextExtentPoint32W(dc, text, lstrlenW(text), &size);
+            int mid = r.right / 2, half = std::min(int(size.cx / 2) + px(10), mid - px(3));
+            panel(dc, {mid - half, px(3), mid + half, r.bottom - px(3)}, px(4), fill,
+                  RGB(44, 48, 56), RGB(71, 78, 91));
+            r.left += px(5);
+            r.right -= px(5);
+        }
         if (!isButton) {
             int a = r.right - px(16), b = r.bottom / 2;
             auto pen = CreatePen(PS_SOLID, px(2), colors.muted);
@@ -1163,7 +1504,22 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (!app)
         return DefWindowProcW(hwnd, msg, wp, lp);
+    if (msg && msg == app->taskbar && app->inTray) {
+        if (!app->trayIcon(NIM_ADD))
+            app->restore();
+        return 0;
+    }
     switch (msg) {
+    case WM_SIZE:
+        if (wp == SIZE_MINIMIZED && app->saved.tray && !app->inTray && app->trayIcon(NIM_ADD)) {
+            app->inTray = true;
+            ShowWindow(hwnd, SW_HIDE);
+        }
+        return 0;
+    case WM_TRAY:
+        if (lp == WM_LBUTTONUP || lp == WM_RBUTTONUP)
+            app->restore();
+        return 0;
     case WM_CREATE:
         try {
             app->initialize();
@@ -1188,7 +1544,11 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (code == BN_CLICKED) {
-            if (id == ID_START)
+            if (id == ID_PROFILES || id == ID_OPTIONS)
+                app->menu(id == ID_PROFILES);
+            else if (id >= ID_PRESET && id < ID_TARGET + 2)
+                app->segment(id);
+            else if (id == ID_START)
                 app->begin(true);
             else if (id == ID_STOP)
                 app->requestStop();
@@ -1200,16 +1560,38 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(hwnd, nullptr, FALSE);
             if (code == CBN_SELCHANGE || code == CBN_CLOSEUP) {
                 InvalidateRect(reinterpret_cast<HWND>(lp), nullptr, FALSE);
-                if (id == ID_REPEAT || id == ID_POSITION)
-                    app->enableControls();
+                if (id == ID_DELAY) {
+                    app->detail = app->selected(app->delay) == 0
+                                      ? L"Auto delay: 1 s with Start, instant with the hotkey."
+                                      : L"Countdown applies to both Start and the hotkey.";
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
                 app->queueSave();
             }
-            if (code == EN_CHANGE)
+            if (code == EN_CHANGE) {
+                if (id >= ID_H && id <= ID_MS)
+                    for (int i = 0; i < 5; ++i) {
+                        HWND preset = GetDlgItem(hwnd, ID_PRESET + i);
+                        if (preset)
+                            InvalidateRect(preset, nullptr, FALSE);
+                    }
                 app->queueSave();
+            }
         }
         return 0;
     }
     case WM_TIMER:
+        if (wp == UPDATE_TIMER && app->updateThread &&
+            WaitForSingleObject(app->updateThread.value, 0) == WAIT_OBJECT_0) {
+            KillTimer(hwnd, UPDATE_TIMER);
+            CloseHandle(app->updateThread.value);
+            app->updateThread.value = nullptr;
+            app->detail = *app->updateResult;
+            app->updateResult.reset();
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        if (wp == LIVE_TIMER)
+            app->refresh();
         if (wp == SAVE_TIMER) {
             KillTimer(hwnd, SAVE_TIMER);
             if (!app->running)
@@ -1223,6 +1605,8 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (wp == EMERGENCY_ID) {
+            if (app->menuOpen)
+                EndMenu();
             app->requestStop();
             if (app->picker)
                 SendMessageW(app->picker, WM_CLOSE, 0, 0);
@@ -1250,6 +1634,11 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MEASUREITEM:
         if (lp) {
             auto* d = reinterpret_cast<MEASUREITEMSTRUCT*>(lp);
+            if (d->CtlType == ODT_MENU) {
+                d->itemWidth = app->px(238);
+                d->itemHeight = app->px(33);
+                return TRUE;
+            }
             if (d->CtlType == ODT_COMBOBOX) {
                 d->itemHeight = app->px(21);
                 return TRUE;
@@ -1259,7 +1648,9 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DRAWITEM:
         if (lp) {
             auto& d = *reinterpret_cast<DRAWITEMSTRUCT*>(lp);
-            if (d.CtlType == ODT_COMBOBOX)
+            if (d.CtlType == ODT_MENU)
+                app->drawMenu(d);
+            else if (d.CtlType == ODT_COMBOBOX)
                 app->drawCombo(d);
             else if (d.CtlType == ODT_BUTTON)
                 app->drawButton(d);
@@ -1293,6 +1684,8 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         app->paint();
         return 0;
     case WM_CLOSE:
+        if (app->inTray)
+            app->trayIcon(NIM_DELETE);
         KillTimer(hwnd, SAVE_TIMER);
         if (app->picker) {
             DestroyWindow(app->picker);

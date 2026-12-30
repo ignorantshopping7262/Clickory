@@ -71,7 +71,19 @@ int main() {
     s.key = 'Q';
     Settings legacy = s, r;
     legacy.dark = 0;
-    CHECK(deserialize(serialize(legacy), r));
+    auto oldFile = serialize(legacy);
+    oldFile.resize(oldFile.find("countdown="));
+    CHECK(deserialize(oldFile, r));
+    CHECK(r.delay == -1 && !r.pinned && !r.tray);
+    CHECK(!deserialize(oldFile + "countdown=1\n", r));
+    for (int delay : {-1, 0, 1, 3, 5}) {
+        legacy.delay = delay;
+        legacy.pinned = legacy.tray = 1;
+        CHECK(deserialize(serialize(legacy), r));
+        CHECK(r.delay == delay && r.pinned && r.tray);
+    }
+    legacy.delay = 2;
+    CHECK(!deserialize(serialize(legacy), r));
     CHECK(r.dark == 0 && r.key == 'Q' && r.modifiers == (kCtrl | kShift));
     s.modifiers = 0;
     s.key = 0x6B; // numpad plus

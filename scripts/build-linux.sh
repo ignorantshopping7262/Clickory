@@ -10,5 +10,5 @@ mkdir -p build
   -fstack-protector-strong -ffunction-sections -fdata-sections -static -municode -mwindows -s \
   -ffile-prefix-map="$PWD"=. src/main.cpp build/resources.o -o build/Clickory.exe \
   -Wl,--gc-sections,--no-insert-timestamp,--dynamicbase,--nxcompat,--high-entropy-va \
-  -lcomctl32 -luxtheme -ldwmapi -lgdi32 -luser32
+  -lcomctl32 -luxtheme -ldwmapi -lshell32 -lwinhttp -lbcrypt -lgdi32 -luser32
 (cd build && sha256sum Clickory.exe > SHA256SUMS.txt)

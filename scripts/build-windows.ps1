@@ -17,7 +17,7 @@ try {
     Invoke-Checked 'rc.exe' @('/nologo',"/fo$Build\resources.res",'resources.rc')
     Invoke-Checked 'cl.exe' @('/nologo','/std:c++17','/EHsc','/utf-8','/O2','/MT','/W4','/GS','/guard:cf','/D_WIN32_WINNT=0x0A00',
       "/Fo$Build\main.obj","/Fe$Build\Clickory.exe",'main.cpp',"$Build\resources.res",'/link','/SUBSYSTEM:WINDOWS','/MACHINE:X64',
-      '/DYNAMICBASE','/HIGHENTROPYVA','/NXCOMPAT','/GUARD:CF','/Brepro','/MANIFEST:NO','user32.lib','gdi32.lib','comctl32.lib','uxtheme.lib','dwmapi.lib')
+      '/DYNAMICBASE','/HIGHENTROPYVA','/NXCOMPAT','/GUARD:CF','/Brepro','/MANIFEST:NO','user32.lib','gdi32.lib','comctl32.lib','uxtheme.lib','dwmapi.lib','shell32.lib','winhttp.lib','bcrypt.lib')
 } finally { Pop-Location }
 if ((Get-Item "$Build\Clickory.exe").Length -ge 2MB) { throw 'Executable exceeds 2 MiB size target.' }
 $sha = [System.Security.Cryptography.SHA256]::Create()

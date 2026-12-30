@@ -14,3 +14,6 @@ Clickory.ini.tmp.*
 Thumbs.db
 
 /release-assets/
+
+Clickory.profile*.ini
+Clickory.profile*.ini.tmp.*

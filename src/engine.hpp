@@ -7,6 +7,7 @@ enum class Result : std::uint32_t {
     Completed,
     Stopped,
     InputBlocked,
+    SelfTarget,
     PositionUnavailable,
     TimerFailed,
     InvalidSettings

@@ -80,6 +80,20 @@ int main() {
     clickCount = 0;
     CHECK(runClicks(s, stop.value, 0, mockClick) == Result::Completed);
     CHECK(clickCount == 6);
+    std::atomic_uint64_t total{0};
+    s.doubleClick = 1;
+    CHECK(runClicks(s, stop.value, 5, mockClick, &total) == Result::Completed);
+    CHECK(total == 12);
+    s.doubleClick = 0;
+    updates::Version version{};
+    CHECK(updates::parseVersion(L"v1.10.0", version) && version > updates::current);
+    for (auto invalidTag : {L"v1.0", L"v1.1.1/other", L"v01.0.0", L"v1.a.0", L"v1.1.222222"})
+        CHECK(!updates::parseVersion(invalidTag, version));
+    std::string digest =
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  Clickory.exe\n";
+    CHECK(updates::verify("abc", digest));
+    CHECK(!updates::verify("abd", digest));
+    CHECK(!updates::verify("abc", digest + digest));
     CHECK(SetEvent(stop.value));
     clickCount = 0;
     CHECK(runClicks(s, stop.value, 0, mockClick) == Result::Stopped);
