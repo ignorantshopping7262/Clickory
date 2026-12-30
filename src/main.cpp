@@ -11,6 +11,7 @@
 #include <uxtheme.h>
 #include <dwmapi.h>
 #include <array>
+#include <cmath>
 #include <memory>
 #include <process.h>
 #include <cstdint>
@@ -304,21 +305,55 @@ struct Colors {
     COLORREF background, surface, ink, muted, border, accent, accentText, status, danger;
 };
 Colors palette() {
-    return {RGB(24, 27, 33),    RGB(35, 40, 49),    RGB(235, 240, 246),
-            RGB(163, 174, 189), RGB(65, 74, 87),    RGB(80, 145, 250),
-            RGB(12, 21, 34),    RGB(100, 211, 154), RGB(255, 135, 135)};
+    return {RGB(7, 8, 10),      RGB(21, 23, 28),   RGB(244, 246, 251),
+            RGB(170, 179, 196), RGB(50, 55, 66),   RGB(56, 122, 247),
+            RGB(255, 255, 255), RGB(75, 227, 168), RGB(255, 112, 121)};
+}
+COLORREF mix(COLORREF a, COLORREF b, double amount) {
+    auto channel = [amount](int x, int y) { return x + (y - x) * amount + .5; };
+    return RGB(channel(GetRValue(a), GetRValue(b)), channel(GetGValue(a), GetGValue(b)),
+               channel(GetBValue(a), GetBValue(b)));
+}
+// Solid center and straight edges, with subpixel coverage at each corner.
+void panel(HDC dc, RECT r, int radius, COLORREF base, COLORREF fill, COLORREF edge) {
+    auto brush = GetStockObject(DC_BRUSH);
+    auto old = SetDCBrushColor(dc, edge);
+    FillRect(dc, &r, static_cast<HBRUSH>(brush));
+    RECT inside = r;
+    InflateRect(&inside, -1, -1);
+    SetDCBrushColor(dc, fill);
+    FillRect(dc, &inside, static_cast<HBRUSH>(brush));
+    SetDCBrushColor(dc, old);
+    for (int i = 0; i < radius; ++i) {
+        for (int j = 0; j < radius; ++j) {
+            double u = radius - i - .5, v = radius - j - .5;
+            double depth = radius + .5 - std::sqrt(u * u + v * v);
+            if (depth >= 2 && i && j)
+                continue;
+            COLORREF c = depth < 1 ? mix(base, edge, std::max(0., depth))
+                                   : mix(edge, fill, std::min(1., depth - 1));
+            for (int a : {int(r.left + i), int(r.right - i - 1)})
+                for (int b : {int(r.top + j), int(r.bottom - j - 1)})
+                    SetPixelV(dc, a, b, c);
+        }
+    }
 }
 std::wstring shortcutName(int mods, int vk) {
     std::wstring name;
-    if (mods & MOD_CONTROL) name += L"Ctrl + ";
-    if (mods & MOD_ALT) name += L"Alt + ";
-    if (mods & MOD_SHIFT) name += L"Shift + ";
-    if (mods & MOD_WIN) name += L"Win + ";
+    if (mods & MOD_CONTROL)
+        name += L"Ctrl + ";
+    if (mods & MOD_ALT)
+        name += L"Alt + ";
+    if (mods & MOD_SHIFT)
+        name += L"Shift + ";
+    if (mods & MOD_WIN)
+        name += L"Win + ";
     if (vk >= VK_F1 && vk <= VK_F24)
         return name + L"F" + std::to_wstring(vk - VK_F1 + 1);
     UINT scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX);
     LONG bits = static_cast<LONG>((scan & 255) << 16);
-    if ((scan >> 8) == 0xE0) bits |= 1 << 24;
+    if ((scan >> 8) == 0xE0)
+        bits |= 1 << 24;
     wchar_t label[64]{};
     if (scan && GetKeyNameTextW(bits, label, 64))
         return name + label;
@@ -382,6 +417,8 @@ class App {
     HFONT font = nullptr, titleFont = nullptr;
     UINT dpi = 96, nativeDpi = 96;
     std::vector<Control> controls;
+    std::vector<DWORD> ribbon;
+    HWND hovered = nullptr;
     HWND h{}, m{}, s{}, ms{}, offset{}, button{}, type{}, repeat{}, count{}, position{}, x{}, y{},
         pick{}, key{}, start{}, stop{};
     Handle cancel;
@@ -417,13 +454,16 @@ class App {
     }
     HWND control(const wchar_t* cls, const wchar_t* label, DWORD style, int id, int a, int b, int c,
                  int d, bool large = false) {
-        DWORD ex = wcscmp(cls, L"EDIT") == 0 ? WS_EX_CLIENTEDGE : 0;
+        DWORD ex = 0;
         HWND v = CreateWindowExW(ex, cls, label, WS_CHILD | WS_VISIBLE | style, px(a), px(b), px(c),
                                  px(d), hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                  inst, nullptr);
         if (!v)
             throw 1;
         controls.push_back({v, a, b, c, d, large});
+        if (wcscmp(cls, L"BUTTON") == 0 &&
+            !SetWindowSubclass(v, fieldProc, 1, reinterpret_cast<DWORD_PTR>(this)))
+            throw 1;
         return v;
     }
     HWND label(const wchar_t* value, int a, int b, int c, int d = 20, bool large = false) {
@@ -431,7 +471,7 @@ class App {
     }
     HWND edit(int id, int a, int b, int c, bool numeric = true) {
         HWND v = control(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL | (numeric ? ES_NUMBER : 0), id,
-                         a, b, c, 27);
+                         a + 10, b + 6, c - 20, 19);
         SendMessageW(v, EM_SETLIMITTEXT, 11, 0);
         if (!SetWindowSubclass(v, LocalEditProc, 1, 0))
             throw 1;
@@ -442,6 +482,8 @@ class App {
                          WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS |
                              WS_VSCROLL,
                          id, a, b, c, 240);
+        if (!SetWindowSubclass(v, fieldProc, 1, reinterpret_cast<DWORD_PTR>(this)))
+            throw 1;
         for (auto vstr : choices)
             SendMessageW(v, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(vstr));
         return v;
@@ -456,41 +498,39 @@ class App {
         auto lr = loadSettings(path, saved);
         loadWarning = (lr == LoadResult::Invalid || lr == LoadResult::Unavailable);
         hasSaved = lr == LoadResult::Ok;
-        label(L"Clickory", 20, 13, 220, 32, true);
-        label(L"Mouse auto-clicker", 20, 44, 280, 20);
-        label(L"Click interval", 20, 78, 420, 23, true);
-        label(L"Hours", 20, 106, 94);
-        label(L"Minutes", 128, 106, 94);
-        label(L"Seconds", 236, 106, 94);
-        label(L"Milliseconds", 344, 106, 100);
-        h = edit(ID_H, 20, 127, 100);
-        m = edit(ID_M, 128, 127, 100);
-        s = edit(ID_S, 236, 127, 100);
-        ms = edit(ID_MS, 344, 127, 100);
-        label(L"Random offset (± ms, 0 = off)", 20, 165, 286);
-        offset = edit(ID_OFFSET, 330, 160, 114);
-        label(L"Mouse action", 20, 202, 420, 24, true);
-        label(L"Button", 20, 231, 205);
-        label(L"Click type", 237, 231, 207);
-        button = combo(ID_BUTTON, 20, 251, 207, {L"Left", L"Right", L"Middle"});
-        type = combo(ID_TYPE, 237, 251, 207, {L"Single", L"Double"});
-        label(L"Repeat", 20, 291, 205);
-        repeat = combo(ID_REPEAT, 20, 312, 207, {L"Until stopped", L"Specified count"});
-        label(L"Count", 237, 291, 207);
-        count = edit(ID_COUNT, 237, 312, 207);
-        label(L"Cursor position", 20, 351, 420, 24, true);
-        position = combo(ID_POSITION, 20, 380, 207, {L"Current cursor", L"Fixed coordinates"});
-        label(L"X", 235, 385, 16);
-        x = edit(ID_X, 252, 380, 78, false);
-        label(L"Y", 345, 385, 16);
-        y = edit(ID_Y, 362, 380, 82, false);
-        pick = btn(ID_PICK, L"Pick position", 20, 416, 207, 30);
-        label(L"Start / stop (click to bind)", 20, 458, 207);
-        key = control(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW | BS_NOTIFY,
-                      ID_KEY, 20, 478, 207, 33);
-        label(L"Emergency stop: F8", 237, 458, 207);
-        start = btn(ID_START, L"Start", 237, 478, 99, 33);
-        stop = btn(ID_STOP, L"Stop", 344, 478, 100, 33);
+        label(L"Click interval", 20, 74, 114, 22, true);
+        label(L"Hours", 20, 102, 98);
+        label(L"Minutes", 128, 102, 98);
+        label(L"Seconds", 236, 102, 98);
+        label(L"Milliseconds", 344, 102, 100);
+        h = edit(ID_H, 20, 123, 100);
+        m = edit(ID_M, 128, 123, 100);
+        s = edit(ID_S, 236, 123, 100);
+        ms = edit(ID_MS, 344, 123, 100);
+        label(L"Random offset (± ms, 0 = off)", 20, 168, 300);
+        offset = edit(ID_OFFSET, 344, 162, 100);
+        label(L"Mouse action", 20, 205, 120, 22, true);
+        label(L"Button", 20, 233, 205);
+        label(L"Click type", 237, 233, 207);
+        button = combo(ID_BUTTON, 20, 254, 207, {L"Left", L"Right", L"Middle"});
+        type = combo(ID_TYPE, 237, 254, 207, {L"Single", L"Double"});
+        label(L"Repeat", 20, 293, 205);
+        repeat = combo(ID_REPEAT, 20, 314, 207, {L"Until stopped", L"Specified count"});
+        label(L"Count", 237, 293, 207);
+        count = edit(ID_COUNT, 237, 314, 207);
+        label(L"Cursor position", 20, 358, 136, 22, true);
+        position = combo(ID_POSITION, 20, 388, 207, {L"Current cursor", L"Fixed coordinates"});
+        label(L"X", 237, 394, 15);
+        x = edit(ID_X, 254, 388, 84, false);
+        label(L"Y", 345, 394, 15);
+        y = edit(ID_Y, 362, 388, 82, false);
+        pick = btn(ID_PICK, L"Pick position", 20, 427, 207, 31);
+        label(L"Emergency stop: F8", 237, 434, 207);
+        label(L"Start / stop (click to bind)", 20, 471, 207);
+        key = control(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW | BS_NOTIFY, ID_KEY, 20, 493, 207,
+                      36);
+        start = btn(ID_START, L"Start", 237, 493, 99, 36);
+        stop = btn(ID_STOP, L"Stop", 344, 493, 100, 36);
         apply(saved);
         cancel.value = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         emergencyRegistered =
@@ -507,7 +547,7 @@ class App {
         else if (loadWarning)
             detail = L"Settings unavailable or invalid; defaults restored.";
         else
-            detail = L"Ready. Use the hotkey, or Start (1 second to move).";
+            detail = L"Start gives you one second to move the cursor.";
         initializing = false;
         rebuildTheme();
         enableControls();
@@ -700,6 +740,8 @@ class App {
         BOOL dark = TRUE;
         if (FAILED(DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark))))
             DwmSetWindowAttribute(hwnd, 19, &dark, sizeof(dark));
+        COLORREF caption = colors.background;
+        DwmSetWindowAttribute(hwnd, 35, &caption, sizeof(caption));
         HBRUSH oldBg = bg, oldSurface = surface;
         HFONT oldFont = font, oldTitle = titleFont;
         bg = CreateSolidBrush(colors.background);
@@ -707,7 +749,7 @@ class App {
         font = CreateFontW(-px(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                            DEFAULT_PITCH, L"Segoe UI");
-        titleFont = CreateFontW(-px(17), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        titleFont = CreateFontW(-px(16), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                 DEFAULT_PITCH, L"Segoe UI");
         for (auto& c : controls) {
@@ -718,8 +760,8 @@ class App {
             if (_wcsicmp(name, L"Edit") == 0 || _wcsicmp(name, L"ComboBox") == 0)
                 SetWindowTheme(c.hwnd, L"", nullptr);
             if (_wcsicmp(name, L"ComboBox") == 0) {
-                SendMessageW(c.hwnd, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), px(21));
-                SendMessageW(c.hwnd, CB_SETITEMHEIGHT, 0, px(21));
+                SendMessageW(c.hwnd, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), px(26));
+                SendMessageW(c.hwnd, CB_SETITEMHEIGHT, 0, px(26));
             }
             MoveWindow(c.hwnd, px(c.x), px(c.y), px(c.w), px(c.h), TRUE);
         }
@@ -842,28 +884,126 @@ class App {
         RECT client{};
         GetClientRect(hwnd, &client);
         FillRect(dc, &client, bg ? bg : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1));
-        HPEN pen = CreatePen(PS_SOLID, 1, colors.border);
-        auto oldPen = SelectObject(dc, pen);
-        for (int yline : {70, 194, 344, 524}) {
-            MoveToEx(dc, px(20), px(yline), nullptr);
-            LineTo(dc, px(444), px(yline));
-        }
-        SelectObject(dc, oldPen);
-        DeleteObject(pen);
-        SetBkMode(dc, TRANSPARENT);
         auto oldFont = SelectObject(dc, font);
-        SetTextColor(dc, running && !stopping       ? colors.status
-                         : status == L"Unavailable" ? colors.danger
-                                                    : colors.muted);
-        RECT state{px(20), px(530), px(104), px(550)};
-        DrawTextW(dc, status.c_str(), -1, &state, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        SetBkMode(dc, TRANSPARENT);
+        for (const auto& c : controls) {
+            int id = GetDlgCtrlID(c.hwnd);
+            if ((id >= ID_H && id <= ID_OFFSET) || id == ID_COUNT || id == ID_X || id == ID_Y) {
+                RECT box{px(c.x - 10), px(c.y - 6), px(c.x - 10) + px(c.w + 20),
+                         px(c.y - 6) + px(31)};
+                panel(dc, box, px(7), colors.background, colors.surface,
+                      GetFocus() == c.hwnd ? colors.accent : colors.border);
+            } else if (c.large) {
+                RECT rule{px(c.x + c.w), px(c.y + 11), px(444), px(c.y + 11) + 1};
+                SetDCBrushColor(dc, RGB(38, 42, 52));
+                FillRect(dc, &rule, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+            }
+        }
+        drawHeader(dc);
         SetTextColor(dc, colors.muted);
-        RECT info{px(107), px(528), px(444), px(576)};
+        RECT info{px(20), px(536), px(444), px(579)};
         DrawTextW(dc, detail.c_str(), -1, &info, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
         SelectObject(dc, oldFont);
         EndPaint(hwnd, &ps);
     }
+    void drawHeader(HDC dc) {
+        const int width = px(CLIENT_W), height = px(68);
+        // A fading ribbon behind the wordmark. Render at the current monitor resolution.
+        RECT header{0, 0, width, height};
+        if (!RectVisible(dc, &header))
+            return;
+        {
+            if (ribbon.size() != static_cast<size_t>(width * height)) {
+                ribbon.resize(width * height);
+                for (int i = 0; i < width; ++i) {
+                    double u = double(i) / width;
+                    double wave = std::sin(10 * u - 3);
+                    double fade = std::sin(3.14159 * std::clamp((u - .23) / .49, 0., 1.));
+                    for (int j = 0; j < height; ++j) {
+                        double v = double(j) / height;
+                        double dist = (v - .45 - .23 * wave) / (.21 + .12 * std::cos(12 * u));
+                        double band = 1 / (1 + dist * dist);
+                        double light = .23 * band;
+                        for (int line = -3; line <= 3; ++line)
+                            light += .32 * std::max(0., 1 - std::abs(dist - line * .24) * 10);
+                        auto c = mix(colors.background, colors.accent,
+                                     light * fade * fade * 4 * v * (1 - v));
+                        ribbon[j * width + i] = RGB(GetBValue(c), GetGValue(c), GetRValue(c));
+                    }
+                }
+            }
+            BITMAPINFO bi{};
+            bi.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
+            SetDIBitsToDevice(dc, 0, 0, width, height, 0, 0, 0, height, ribbon.data(), &bi,
+                              DIB_RGB_COLORS);
+        }
+        HICON icon = static_cast<HICON>(
+            LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, px(36), px(36), LR_DEFAULTCOLOR));
+        if (icon) {
+            DrawIconEx(dc, px(20), px(16), icon, px(36), px(36), 0, nullptr, DI_NORMAL);
+            DestroyIcon(icon);
+        }
+        HFONT brand = CreateFontW(-px(24), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                  OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                  DEFAULT_PITCH, L"Segoe UI");
+        auto old = SelectObject(dc, brand);
+        SetTextColor(dc, colors.ink);
+        RECT name{px(66), 0, px(207), height};
+        DrawTextW(dc, L"Clickory", -1, &name, DT_SINGLELINE | DT_VCENTER);
+        SelectObject(dc, old);
+        DeleteObject(brand);
+        COLORREF tone = status == L"Unavailable" ? colors.danger
+                        : running && !stopping   ? colors.status
+                                                 : colors.muted;
+        RECT badge{px(329), px(19), px(444), px(49)};
+        panel(dc, badge, px(15), colors.background, colors.surface, colors.border);
+        RECT dot{px(341), px(30), px(349), px(38)};
+        panel(dc, dot, px(4), colors.surface, tone, tone);
+        SetTextColor(dc, tone);
+        badge.left += px(23);
+        badge.right -= px(6);
+        DrawTextW(dc, status.c_str(), -1, &badge, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+    }
+    static LRESULT CALLBACK fieldProc(HWND v, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
+                                      DWORD_PTR data) {
+        auto& app = *reinterpret_cast<App*>(data);
+        int controlId = GetDlgCtrlID(v);
+        bool comboBox = controlId == ID_BUTTON || controlId == ID_TYPE || controlId == ID_REPEAT ||
+                        controlId == ID_POSITION;
+        if (msg == WM_MOUSEMOVE && app.hovered != v) {
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, v, 0};
+            if (TrackMouseEvent(&track)) {
+                app.hovered = v;
+                InvalidateRect(v, nullptr, FALSE);
+            }
+        }
+        if (msg == WM_MOUSELEAVE && app.hovered == v) {
+            app.hovered = nullptr;
+            InvalidateRect(v, nullptr, FALSE);
+        }
+        if (comboBox && msg == WM_ERASEBKGND)
+            return 1;
+        if (comboBox && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {
+            PAINTSTRUCT ps{};
+            HDC dc = msg == WM_PAINT ? BeginPaint(v, &ps) : reinterpret_cast<HDC>(wp);
+            RECT r{};
+            GetClientRect(v, &r);
+            app.drawField(dc, v, r, false, false);
+            if (msg == WM_PAINT)
+                EndPaint(v, &ps);
+            return 0;
+        }
+        if (msg == WM_NCDESTROY)
+            RemoveWindowSubclass(v, fieldProc, id);
+        auto result = DefSubclassProc(v, msg, wp, lp);
+        if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == CB_SETCURSEL || msg == WM_ENABLE ||
+            msg == WM_KEYDOWN || msg == WM_MOUSEWHEEL)
+            InvalidateRect(v, nullptr, FALSE);
+        return result;
+    }
     void drawCombo(const DRAWITEMSTRUCT& d) {
+        if (d.itemState & ODS_COMBOBOXEDIT)
+            return;
         const bool disabled = (d.itemState & ODS_DISABLED) != 0,
                    highlight = (d.itemState & ODS_SELECTED) != 0 && !disabled;
         HBRUSH b = CreateSolidBrush(highlight ? colors.accent : colors.surface);
@@ -892,31 +1032,45 @@ class App {
         SelectObject(d.hDC, old);
     }
     void drawButton(const DRAWITEMSTRUCT& d) {
-        bool enabled = (d.itemState & ODS_DISABLED) == 0, primary = d.CtlID == ID_START && enabled;
-        COLORREF fill = primary ? colors.accent : colors.surface,
-                 textColor = primary   ? colors.accentText
-                             : enabled ? colors.ink
-                                       : colors.muted;
-        if (d.itemState & ODS_SELECTED)
-            fill = colors.border;
-        HBRUSH brush = CreateSolidBrush(fill);
-        FillRect(d.hDC, &d.rcItem, brush);
-        DeleteObject(brush);
-        HBRUSH border = CreateSolidBrush(primary ? colors.accent : colors.border);
-        FrameRect(d.hDC, &d.rcItem, border);
-        DeleteObject(border);
-        auto old = SelectObject(d.hDC, font);
-        SetBkMode(d.hDC, TRANSPARENT);
-        SetTextColor(d.hDC, textColor);
-        wchar_t name[64]{};
-        GetWindowTextW(d.hwndItem, name, 64);
-        RECT r = d.rcItem;
-        DrawTextW(d.hDC, name, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        if (d.itemState & ODS_FOCUS) {
-            InflateRect(&r, -px(3), -px(3));
-            DrawFocusRect(d.hDC, &r);
+        drawField(d.hDC, d.hwndItem, d.rcItem, true, (d.itemState & ODS_SELECTED) != 0);
+    }
+    void drawField(HDC dc, HWND v, RECT r, bool isButton, bool pressed) {
+        bool enabled = IsWindowEnabled(v);
+        bool primary = v == start && enabled;
+        COLORREF fill = primary                ? colors.accent
+                        : v == stop && enabled ? RGB(135, 38, 53)
+                                               : colors.surface;
+        COLORREF edge = GetFocus() == v ? RGB(120, 179, 255)
+                        : primary       ? RGB(99, 161, 255)
+                                        : colors.border;
+        if (enabled && (pressed || hovered == v)) {
+            fill = mix(fill, colors.ink, pressed ? .17 : .075);
+            edge = mix(edge, colors.ink, .2);
         }
-        SelectObject(d.hDC, old);
+        panel(dc, r, px(7), colors.background, fill, edge);
+        auto old = SelectObject(dc, isButton && (v == start || v == stop) ? titleFont : font);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, !enabled                ? RGB(130, 138, 152)
+                         : v == key || v == pick ? RGB(140, 191, 255)
+                                                 : colors.ink);
+        wchar_t text[100]{};
+        GetWindowTextW(v, text, 100);
+        if (!isButton) {
+            int a = r.right - px(16), b = r.bottom / 2;
+            auto pen = CreatePen(PS_SOLID, px(2), colors.muted);
+            auto previous = SelectObject(dc, pen);
+            MoveToEx(dc, a - px(4), b - px(2), nullptr);
+            LineTo(dc, a, b + px(2));
+            LineTo(dc, a + px(4), b - px(2));
+            SelectObject(dc, previous);
+            DeleteObject(pen);
+            r.left += px(10);
+            r.right -= px(28);
+        }
+        DrawTextW(dc, text, -1, &r,
+                  (isButton ? DT_CENTER : DT_LEFT) | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX |
+                      DT_END_ELLIPSIS);
+        SelectObject(dc, old);
     }
 };
 LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1042,7 +1196,10 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 app->pickPosition();
         }
         if (!app->running && !app->picker) {
-            if (code == CBN_SELCHANGE) {
+            if (code == EN_SETFOCUS || code == EN_KILLFOCUS)
+                InvalidateRect(hwnd, nullptr, FALSE);
+            if (code == CBN_SELCHANGE || code == CBN_CLOSEUP) {
+                InvalidateRect(reinterpret_cast<HWND>(lp), nullptr, FALSE);
                 if (id == ID_REPEAT || id == ID_POSITION)
                     app->enableControls();
                 app->queueSave();
@@ -1119,7 +1276,11 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         wchar_t cls[20]{};
         GetClassNameW(child, cls, 20);
         bool editOrList = msg != WM_CTLCOLORSTATIC || _wcsicmp(cls, L"Edit") == 0;
-        SetTextColor(dc, IsWindowEnabled(child) ? app->colors.ink : app->colors.muted);
+        SetTextColor(dc, !IsWindowEnabled(child) ? RGB(130, 138, 152)
+                         : editOrList || reinterpret_cast<HFONT>(SendMessageW(child, WM_GETFONT, 0,
+                                                                              0)) == app->titleFont
+                             ? app->colors.ink
+                             : app->colors.muted);
         SetBkColor(dc, editOrList ? app->colors.surface : app->colors.background);
         HBRUSH b = editOrList ? app->surface : app->bg;
         if (b)
