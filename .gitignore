@@ -1,0 +1,16 @@
+/build/
+/dist/
+*.obj
+*.res
+*.o
+*.pdb
+*.ilk
+*.exe
+Clickory.ini
+Clickory.ini.tmp.*
+.vs/
+.vscode/
+.DS_Store
+Thumbs.db
+
+/release-assets/

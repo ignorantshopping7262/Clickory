@@ -1,0 +1,39 @@
+# Clickory v1.0.0 — verification
+
+## Verified in the development environment
+
+- Cross-compiler: official Debian signed archive, GCC 14.2.0 Win32 x64, MinGW-w64 12.0.0, GNU binutils 2.44.
+- Native Windows x64 release compiled with C++17 and GCC warnings treated as errors.
+- Portable settings and engine tests executed successfully on Linux with AddressSanitizer and UndefinedBehaviorSanitizer. LeakSanitizer could not operate with this executor's ptrace restrictions and was disabled; its result is not claimed.
+- Settings tests passed: unit conversions, bounds/overflows, jitter limits, buttons/click type, repeat count, hotkey combinations, strict configuration parsing/round trip, negative and virtual-desktop coordinate normalization.
+- Engine tests passed: finite count, indefinite operation terminating on cancellation, grace, bounded jitter, cancellation before injection, propagated input/timer/coordinate errors, invalid configuration and partial-input release decisions.
+- The Win32-specific native test binary compiled with warnings treated as errors. It covers construction of the single/double click event batches for all three buttons, fixed virtual-screen movement, cancellable timers, exact finite count, unlimited cancellation, handle lifetime and real configuration file I/O. It was **not executed** here.
+- Final public-release review found and hardened intermediate configuration-directory reparse-point handling, removed the obsolete private-repository publication script, and consistently formatted the source.
+- Static release audit passed: PE32+ Windows GUI x64, ASLR, high entropy, NX/DEP, asInvoker, PerMonitorV2, below 2 MB, and direct system DLL imports only. No directly imported network, registry-setting, clipboard, keyboard-injection, global-hook, or process-launch functions.
+- Two independent builds of the final public-release candidate produced byte-identical executables. The release pipeline also checks the rebuilt binary against the registered SHA-256.
+- The current official checkout, upload-artifact and download-artifact release tags were resolved to commits. The Debian 13 release container is pinned to its official amd64 image digest.
+- Final release candidate executable: 284160 bytes.
+- SHA-256: `9c95352769ca5c4665beff2ecc0260d787853e6e7bb550ce299616a02cc9e8b7`
+
+## Not executed
+
+The environment was Linux rather than Windows. An attempt to launch Wine with an isolated Xvfb desktop failed because the execution environment denied local Unix-domain sockets; no Windows-compatible GUI or timer tests ran. The [Actions runs](https://github.com/ignorantshopping7262/Clickory/actions) show the actual results of native Windows and Linux CI. The release job requires both build/test jobs to pass and the rebuilt Linux executable to match the registered checksum.
+
+## Interactive Windows 10 / Windows 11 acceptance checklist
+
+Use an isolated, harmless test window (e.g. a blank Notepad document or a local test webpage). Never test clicks against a sensitive or destructive control. Run on both Windows 10 and Windows 11, x64, as a standard user.
+
+- [ ] Double-click the portable executable: no console, no installer, no elevation prompt; verify app icon.
+- [ ] Verify all fields, keyboard tab navigation, light/dark theme, accessible labels, and normal rendering at 100%, 125%, 150% and 200% DPI.
+- [ ] Move between monitors with mixed DPI; position picker selects visible points on each, including negative X/Y. Cancel with Escape and right click.
+- [ ] Verify current cursor and fixed X/Y clicking with left, middle and right buttons; a double operation delivers two complete presses.
+- [ ] Test specified count (1, 10, 100) and continuous mode; confirm no overlap after rapid repeat start/stop.
+- [ ] Verify interval (1 ms, 100 ms, 1 s) and jitter range using an isolated click-event counter. Measure actual interval distribution under idle and loaded CPU; Windows scheduling and target behavior can add delay.
+- [ ] Verify configurable toggle hotkey and F8 from another window, conflicts with another registered hotkey, cancellation during a long wait, closing during a fast session, and no stuck mouse button.
+- [ ] Verify safe stop if a fixed monitor is disconnected, and that elevated/secure desktops are not bypassed.
+- [ ] Verify settings persist on valid edits and exit; malformed settings fall back to defaults; an unwritable directory reports save failure.
+- [ ] Observe idle and high-rate CPU, RAM and process handle/GDI counts in Task Manager or Process Explorer. Confirm no persistent worker, processes, services, tasks or registry modifications.
+- [ ] With an OS network monitor, confirm no connection originates from Clickory. The static audit alone is not a dynamic network monitor.
+- [ ] Verify the official MSVC build and Windows CI test results in GitHub Actions.
+
+No interactive item above is represented as having passed.
