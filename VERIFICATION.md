@@ -1,4 +1,10 @@
-# Clickory v1.3.0 verification
+# Clickory v1.4.0 verification
+
+Local Windows settings, engine, native and interactive UI tests passed. The UI test substitutes a mock for SendInput. It checked clicks inside Clickory with the default off and with blocking enabled, cursor and fixed targets, F8 cancellation, profile independence, saved preferences and conditional controls. Settings tests covered pre-1.3 and 1.3 files, plus invalid protection values. Verified the default and expanded layouts at 125% scaling and the checked menu item after restarting. Physical input delivery and other display scales remain manual checks.
+
+[Candidate CI](https://github.com/ignorantshopping7262/Clickory/actions/runs/52780268055) · [Registered checksum](release/v1.4.0/SHA256SUMS.txt)
+
+## Historical Clickory v1.3.0 verification
 
 [Candidate CI](https://github.com/ignorantshopping7262/Clickory/actions/runs/52759721639) passed both build jobs. The 330,240-byte x64 release candidate passed the PE import and hardening audit. See the [registered SHA-256](release/v1.3.0/SHA256SUMS.txt).
 

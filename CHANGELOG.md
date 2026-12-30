@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0
+
+- Automated clicks inside Clickory are allowed by default. Enable **Options → Block clicks inside Clickory** to stop a session on a self-click. The setting applies to all profiles. F8 remains the emergency stop.
+- A dark slate status bar groups session state, live CPS and total clicks.
+- Choose a speed directly or open **Custom interval** for precise timing and jitter. Count and coordinate fields appear when you select **Set count** or **Fixed point**.
+
 ## 1.3.0
 
 - A smaller charcoal window replaces dropdowns with direct controls for mouse button, click type, repeat mode and target. The status shows countdown, running and stopped states.

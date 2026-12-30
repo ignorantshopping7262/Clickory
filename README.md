@@ -14,8 +14,9 @@
 1. Download **Clickory.exe** from the latest [release](https://github.com/ignorantshopping7262/Clickory/releases/latest).
 2. Place the executable in a writable folder on a local disk, such as a folder in Downloads.
 3. Double-click it. No installation or administrator privileges are required.
-4. Choose a CPS preset or an interval, mouse button, click type, and repeat mode. Select the current pointer or use **Pick position** for fixed coordinates.
-5. Press **F6** (default) to start or stop. Press **F8** to stop in an emergency.
+4. Choose a speed or open **Custom interval** to enter hours, minutes, seconds, milliseconds and jitter. Select a mouse button and click type. Choose **Set count** for a limited session, or leave **Until stopped** selected.
+5. Choose **Follow cursor** or **Fixed point**. For a fixed point, click **Pick** or enter X and Y coordinates.
+6. Press **F6** (default) to start or stop. Press **F8** to stop in an emergency.
 
 The executable is unsigned. Windows may show a SmartScreen warning. Verify its checksum and review the source before deciding to run it; a matching hash does not establish a publisher's identity.
 
@@ -61,7 +62,7 @@ Choose **Profiles → Save to profile** to replace a slot with your current clic
 
 Enable **Options → Minimize to tray** and minimize the window. Click the tray icon to restore it. Minimizing keeps the session and shortcuts active. Closing the window stops the worker and exits. **Always on top** keeps the window visible over ordinary windows.
 
-Keep the cursor or fixed point outside Clickory. If the target overlaps its visible window, Clickory stops the session. Moving the window or pointer during input can still race this check.
+**Options → Block clicks inside Clickory** is off by default, including after upgrading from 1.3.0. With it off, automated clicks can activate Clickory controls. Press F8 to stop. Turn it on to stop a session before a click targets the Clickory window. The choice is saved across restarts and applies to all profiles. Moving the window or pointer during input can still race this check.
 
 Settings are stored in the plain-text `Clickory.ini` beside the executable. Profiles use Clickory.profile1.ini through Clickory.profile3.ini in the same folder. Close Clickory and remove the main file to reset preferences. Existing 1.x settings load automatically. Clicking never resumes automatically on launch.
 
@@ -118,7 +119,7 @@ sudo apt install g++-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 g++ python
 python3 scripts/audit-pe.py build/Clickory.exe
 ```
 
-The v1.3.0 release uses GCC 14.2.0 (Debian `14.2.0-19+27+b1`), MinGW-w64 `12.0.0-5` and GNU binutils `2.44-3+12+b1`. The [CI workflow](.github/workflows/windows.yml) pins these packages and checks the release executable against its registered checksum before publishing. Both build methods produce `build/Clickory.exe` and `build/SHA256SUMS.txt`. Different compiler versions or MSVC builds will produce different hashes.
+The v1.4.0 release uses GCC 14.2.0 (Debian `14.2.0-19+27+b1`), MinGW-w64 `12.0.0-5` and GNU binutils `2.44-3+12+b1`. The [CI workflow](.github/workflows/windows.yml) pins these packages and checks the release executable against its registered checksum before publishing. Both build methods produce `build/Clickory.exe` and `build/SHA256SUMS.txt`. Different compiler versions or MSVC builds will produce different hashes.
 
 ## Known limitations
 
