@@ -1,4 +1,18 @@
-# Clickory v1.2.0 verification
+# Clickory v1.3.0 verification
+
+[Candidate CI](https://github.com/ignorantshopping7262/Clickory/actions/runs/52759721639) passed both build jobs. The 330,240-byte x64 release candidate passed the PE import and hardening audit. See the [registered SHA-256](release/v1.3.0/SHA256SUMS.txt).
+
+## Local Windows x64 checks
+
+- Built with GCC 16.2.0. Settings, engine and native tests passed, including legacy INI migration, click counts, timer cancellation, version parsing, checksum mismatch and malformed checksum rejection.
+- The interactive integration test in tests/ui_tests.cpp replaces SendInput with a test function. It passed presets, segmented choices, three profile round trips, pinning, tray restore, shortcut capture, countdown cancellation, F8 dispatch, both self-target guards, live CPS and session totals. To repeat, compile it as a console test with the same libraries as native_tests.cpp. Use an isolated empty executable folder on an interactive Windows desktop with Clickory closed and F6, F8 and F23 available.
+- Verified the manual Options command against the live public v1.2.0 assets before publication. Checked the release candidate at 125% scaling, including the countdown, picker cancellation and selection, and hotkey persistence via window messages.
+- A local timer stress run completed 50,000 simulated double operations at a requested 1 ms interval in 72.438 s. Process handles were 128 before and after. No actual mouse input was sent. This is a short stress sample, not a sustained timing guarantee.
+- The hidden idle release candidate used 11,440,128 bytes of working set and 2,113,536 private bytes. Windows reported zero additional process CPU time over six seconds. Visible-window use and longer sessions may differ.
+
+Physical shortcut delivery, real mouse delivery to external applications, mixed-DPI displays, long-duration testing and network tracing remain manual checks.
+
+## Historical Clickory v1.2.0 verification
 
 Windows x64 local settings, engine and native tests passed with GCC 16.2.0. Checked the default window and the enabled repeat count and fixed coordinates at 125% scaling. A separate window-message test checked shortcut changes, reserved-key rejection and settings persistence. These checks did not inject mouse input.
 
@@ -45,7 +59,7 @@ Use an isolated, harmless test window (e.g. a blank Notepad document or a local 
 - [ ] Verify safe stop if a fixed monitor is disconnected, and that elevated/secure desktops are not bypassed.
 - [ ] Verify settings persist on valid edits and exit; malformed settings fall back to defaults; an unwritable directory reports save failure.
 - [ ] Observe idle and high-rate CPU, RAM and process handle/GDI counts in Task Manager or Process Explorer. Confirm no persistent worker, processes, services, tasks or registry modifications.
-- [ ] With an OS network monitor, confirm no connection originates from Clickory. The static audit alone is not a dynamic network monitor.
+- [ ] With an OS network monitor, verify offline operation before any explicit check, then confirm only expected GitHub requests during the manual check. The static audit alone is not a dynamic network monitor.
 - [ ] Verify the official MSVC build and Windows CI test results in GitHub Actions.
 
 No interactive item above is represented as having passed.

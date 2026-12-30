@@ -10,7 +10,7 @@ Search existing [issues](https://github.com/ignorantshopping7262/Clickory/issues
 
 1. Fork the repository and create a topic branch.
 2. Follow the build instructions in [README.md](README.md).
-3. Make the smallest change that addresses the issue. Keep the application dependency-light and avoid adding services, network access, elevation, or tracking.
+3. Make the smallest change that addresses the issue. Keep the application dependency-light and avoid adding services, network access beyond the explicit GitHub release check, elevation, or tracking.
 4. Use the checked-in `.clang-format` style for C++ files. Use descriptive names and explain non-obvious Windows API or concurrency decisions.
 5. Add or update tests, and run the applicable build and test scripts. If a change affects the UI, hotkeys, timers or mouse injection, also exercise the manual checks in [VERIFICATION.md](VERIFICATION.md).
 6. Open a pull request describing the change, actual test results, and remaining limitations.
