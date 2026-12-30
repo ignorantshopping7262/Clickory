@@ -82,6 +82,11 @@ int main() {
         CHECK(deserialize(serialize(legacy), r));
         CHECK(r.delay == delay && r.pinned && r.tray);
     }
+    auto v13 = serialize(legacy);
+    v13.resize(v13.find("protect_clickory="));
+    CHECK(deserialize(v13, r) && !r.protect && r.delay == 5 && r.pinned && r.tray);
+    CHECK(!deserialize(v13 + "protect_clickory=2\n", r));
+    CHECK(deserialize(v13 + "protect_clickory=1\n", r) && r.protect);
     legacy.delay = 2;
     CHECK(!deserialize(serialize(legacy), r));
     CHECK(r.dark == 0 && r.key == 'Q' && r.modifiers == (kCtrl | kShift));

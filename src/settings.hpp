@@ -21,7 +21,7 @@ struct Settings {
     int fixed = 0, x = 0, y = 0;
     int modifiers = 0, key = 0x75; // F6
     int dark = 1;
-    int delay = -1, pinned = 0, tray = 0;
+    int delay = -1, pinned = 0, tray = 0, protect = 0;
 };
 inline std::int64_t interval(const Settings& s) {
     return (((std::int64_t{s.hours} * 60 + s.minutes) * 60 + s.seconds) * 1000 + s.milliseconds);
@@ -51,7 +51,7 @@ inline const char* validate(const Settings& s) {
     if (s.fixed < 0 || s.fixed > 1 || s.dark < 0 || s.dark > 1)
         return "Invalid position or theme.";
     if ((s.delay != -1 && s.delay != 0 && s.delay != 1 && s.delay != 3 && s.delay != 5) ||
-        s.pinned < 0 || s.pinned > 1 || s.tray < 0 || s.tray > 1)
+        s.pinned < 0 || s.pinned > 1 || s.tray < 0 || s.tray > 1 || s.protect < 0 || s.protect > 1)
         return "Invalid countdown or window options.";
     if (!validHotkey(s.modifiers, s.key))
         return "Choose a valid hotkey, different from emergency stop F8.";
@@ -88,7 +88,8 @@ inline constexpr Field fields[] = {{"hours", &Settings::hours},
                                    {"dark_theme", &Settings::dark},
                                    {"countdown", &Settings::delay},
                                    {"always_on_top", &Settings::pinned},
-                                   {"minimize_to_tray", &Settings::tray}};
+                                   {"minimize_to_tray", &Settings::tray},
+                                   {"protect_clickory", &Settings::protect}};
 inline std::string serialize(const Settings& s) {
     std::string out =
         "# Clickory settings v1\n# button: 0 left, 1 right, 2 middle; repeat_mode: 0 unlimited, 1 "
@@ -128,8 +129,9 @@ inline bool deserialize(std::string_view text, Settings& out) {
             return false;
     }
     constexpr unsigned legacy = (1u << 15) - 1;
+    constexpr unsigned v13 = (1u << 18) - 1;
     constexpr unsigned current = (1u << (sizeof(fields) / sizeof(fields[0]))) - 1;
-    if ((seen != legacy && seen != current) || validate(s))
+    if ((seen != legacy && seen != v13 && seen != current) || validate(s))
         return false;
     out = s;
     return true;

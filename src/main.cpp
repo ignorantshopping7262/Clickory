@@ -56,6 +56,7 @@ enum : int {
     ID_PROFILES,
     ID_OPTIONS,
     ID_DELAY,
+    ID_TIMING,
     ID_PRESET = 130,
     ID_MOUSE = 140,
     ID_KIND = 143,
@@ -244,12 +245,12 @@ Result makeBatch(const Settings& s, InputBatch& b) {
     }
     return Result::Completed;
 }
-bool ownTarget(const Settings& s, HWND window) {
+bool unsafeTarget(const Settings& s, HWND window) {
     POINT pt{s.x, s.y};
     if (!s.fixed && !GetCursorPos(&pt))
         return true;
     RECT bounds{};
-    if (window && IsWindowVisible(window) && !IsIconic(window)) {
+    if (s.protect && window && IsWindowVisible(window) && !IsIconic(window)) {
         if (!GetWindowRect(window, &bounds))
             return true;
         InflateRect(&bounds, 2, 2);
@@ -258,7 +259,11 @@ bool ownTarget(const Settings& s, HWND window) {
     }
     DWORD pid = 0;
     HWND hit = WindowFromPoint(pt);
-    if (!hit || !GetWindowThreadProcessId(hit, &pid) || pid == GetCurrentProcessId())
+    if (!hit || !GetWindowThreadProcessId(hit, &pid))
+        return true;
+    if (!s.protect)
+        return false;
+    if (pid == GetCurrentProcessId())
         return true;
     if (window && !IsWindowVisible(window)) {
         // Avoid synchronous Explorer IPC on the timing thread. Protect the whole
@@ -280,7 +285,7 @@ Result inject(const Settings& s, HWND window, HANDLE cancel) {
         return result;
     // Send balanced down/up events as a single input batch. If partially accepted,
     // a final best-effort release prevents leaving an injected button depressed.
-    if (ownTarget(s, window))
+    if (unsafeTarget(s, window))
         return Result::SelfTarget;
     if (WaitForSingleObject(cancel, 0) != WAIT_TIMEOUT)
         return Result::Stopped;
@@ -384,8 +389,8 @@ struct Colors {
     COLORREF background, surface, ink, muted, border, accent, accentText, status, danger;
 };
 Colors palette() {
-    return {RGB(18, 19, 22),    RGB(32, 34, 39),   RGB(244, 246, 251),
-            RGB(170, 179, 196), RGB(50, 55, 66),   RGB(20, 107, 255),
+    return {RGB(12, 15, 21),    RGB(27, 32, 42),   RGB(244, 246, 251),
+            RGB(170, 179, 196), RGB(45, 54, 70),   RGB(20, 107, 255),
             RGB(255, 255, 255), RGB(75, 227, 168), RGB(255, 112, 121)};
 }
 COLORREF mix(COLORREF a, COLORREF b, double amount) {
@@ -500,7 +505,9 @@ class App {
     uint64_t activeAt = 0, sampleTime = 0, sampleClicks = 0;
     unsigned cps = 0;
     int mouse = 0, kind = 0, mode = 0, target = 0;
-    HWND delay{}, profiles{}, options{};
+    HWND delay{}, profiles{}, options{}, timing{}, speedTitle{}, xLabel{}, yLabel{};
+    std::array<HWND, 5> units{};
+    bool custom = false;
     bool inTray = false, menuOpen = false;
     UINT taskbar = RegisterWindowMessageW(L"TaskbarCreated");
     Handle updateThread;
@@ -595,47 +602,46 @@ class App {
         auto lr = loadSettings(path, saved);
         loadWarning = (lr == LoadResult::Invalid || lr == LoadResult::Unavailable);
         hasSaved = lr == LoadResult::Ok;
-        profiles = btn(ID_PROFILES, L"Profiles", 247, 12, 78, 29);
-        options = btn(ID_OPTIONS, L"Options", 332, 12, 82, 29);
-        label(L"CPS", 16, 106, 46);
+        profiles = btn(ID_PROFILES, L"Profiles", 242, 12, 81, 30);
+        options = btn(ID_OPTIONS, L"Options", 331, 12, 81, 30);
+        speedTitle = label(L"Clicks per second", 18, 114, 252, 23, true);
+        timing = btn(ID_TIMING, L"Custom interval", 282, 109, 130, 28);
         for (int i = 0; i < 5; ++i)
-            btn(ID_PRESET + i, std::to_wstring(speeds[i]).c_str(), 68 + i * 70, 100, 66, 29);
-        label(L"Hours", 16, 138, 88);
-        label(L"Minutes", 117, 138, 90);
-        label(L"Seconds", 218, 138, 90);
-        label(L"Milliseconds", 319, 138, 95);
-        h = edit(ID_H, 16, 158, 95);
-        m = edit(ID_M, 117, 158, 95);
-        s = edit(ID_S, 218, 158, 95);
-        ms = edit(ID_MS, 319, 158, 95);
-        label(L"Jitter (ms)", 16, 203, 95);
-        offset = edit(ID_OFFSET, 112, 197, 92);
-        label(L"Countdown", 218, 203, 94);
-        delay = combo(ID_DELAY, 310, 197, 104, {L"Auto", L"Off", L"1 sec", L"3 sec", L"5 sec"});
-        label(L"Mouse button", 16, 241, 185);
-        label(L"Click type", 233, 241, 175);
-        btn(ID_MOUSE, L"Left", 16, 262, 64, 30);
-        btn(ID_MOUSE + 1, L"Right", 82, 262, 64, 30);
-        btn(ID_MOUSE + 2, L"Middle", 148, 262, 70, 30);
-        btn(ID_KIND, L"Single", 233, 262, 89, 30);
-        btn(ID_KIND + 1, L"Double", 324, 262, 90, 30);
-        label(L"Repeat", 16, 310, 65);
-        btn(ID_MODE, L"Until stopped", 85, 304, 123, 31);
-        btn(ID_MODE + 1, L"Count", 210, 304, 80, 31);
-        count = edit(ID_COUNT, 297, 304, 117);
-        label(L"Target", 16, 350, 65);
-        btn(ID_TARGET, L"Cursor", 85, 344, 75, 31);
-        btn(ID_TARGET + 1, L"Fixed", 162, 344, 65, 31);
-        label(L"X", 235, 350, 14);
-        x = edit(ID_X, 250, 344, 69, false);
-        label(L"Y", 330, 350, 14);
-        y = edit(ID_Y, 345, 344, 69, false);
-        pick = btn(ID_PICK, L"Pick position", 297, 383, 117, 29);
-        label(L"Hotkey", 16, 390, 72);
-        key = control(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW | BS_NOTIFY, ID_KEY, 85, 383, 205,
-                      29);
-        start = btn(ID_START, L"Start", 16, 425, 196, 38);
-        stop = btn(ID_STOP, L"Stop", 218, 425, 196, 38);
+            btn(ID_PRESET + i, std::to_wstring(speeds[i]).c_str(), 18 + i * 80, 145, 74, 37);
+        const wchar_t* names[] = {L"Hours", L"Minutes", L"Seconds", L"ms", L"Jitter ± ms"};
+        for (int i = 0; i < 5; ++i)
+            units[i] = label(names[i], 18 + 76 * i, 137, i == 4 ? 90 : 72);
+        h = edit(ID_H, 18, 157, 70);
+        m = edit(ID_M, 94, 157, 70);
+        s = edit(ID_S, 170, 157, 70);
+        ms = edit(ID_MS, 246, 157, 70);
+        offset = edit(ID_OFFSET, 322, 157, 90);
+        label(L"Mouse button", 18, 211, 105);
+        btn(ID_MOUSE, L"Left", 126, 204, 92, 33);
+        btn(ID_MOUSE + 1, L"Right", 223, 204, 92, 33);
+        btn(ID_MOUSE + 2, L"Middle", 320, 204, 92, 33);
+        label(L"Click type", 18, 253, 105);
+        btn(ID_KIND, L"Single", 126, 246, 141, 33);
+        btn(ID_KIND + 1, L"Double", 272, 246, 140, 33);
+        label(L"Repeat", 18, 295, 105);
+        btn(ID_MODE, L"Until stopped", 126, 288, 141, 33);
+        btn(ID_MODE + 1, L"Set count", 272, 288, 140, 33);
+        count = edit(ID_COUNT, 309, 289, 103);
+        label(L"Position", 18, 337, 105);
+        btn(ID_TARGET, L"Follow cursor", 126, 330, 141, 33);
+        btn(ID_TARGET + 1, L"Fixed point", 272, 330, 140, 33);
+        pick = btn(ID_PICK, L"Pick", 197, 330, 53, 33);
+        xLabel = label(L"X", 257, 337, 14);
+        x = edit(ID_X, 271, 331, 60, false);
+        yLabel = label(L"Y", 338, 337, 14);
+        y = edit(ID_Y, 352, 331, 60, false);
+        label(L"Hotkey", 18, 385, 65);
+        key = control(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW | BS_NOTIFY, ID_KEY, 85, 378, 124,
+                      33);
+        label(L"Delay", 240, 385, 61);
+        delay = combo(ID_DELAY, 303, 379, 109, {L"Auto", L"Off", L"1 sec", L"3 sec", L"5 sec"});
+        start = btn(ID_START, L"Start", 18, 426, 236, 40);
+        stop = btn(ID_STOP, L"Stop", 262, 426, 150, 40);
         apply(saved);
         pin();
         cancel.value = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -653,7 +659,7 @@ class App {
         else if (loadWarning)
             detail = L"Settings unavailable or invalid; defaults restored.";
         else
-            detail = L"Auto delay: 1 s with Start, instant with the hotkey.";
+            detail = L"Start waits 1 second. The hotkey starts immediately.";
         initializing = false;
         rebuildTheme();
         enableControls();
@@ -680,6 +686,12 @@ class App {
         return static_cast<int>(SendMessageW(v, CB_GETCURSEL, 0, 0));
     }
     void apply(const Settings& t) {
+        custom = t.offset != 0;
+        bool preset = false;
+        for (int speed : speeds)
+            if (clickory::interval(t) == 1000 / speed)
+                preset = true;
+        custom = custom || !preset;
         setNum(h, t.hours);
         setNum(m, t.minutes);
         setNum(s, t.seconds);
@@ -866,7 +878,7 @@ class App {
         }
         InvalidateRect(hwnd, nullptr, FALSE);
     }
-    std::array<std::wstring, 10> menuLabels;
+    std::array<std::wstring, 11> menuLabels;
     void drawMenu(const DRAWITEMSTRUCT& d) {
         if (d.itemID >= menuLabels.size())
             return;
@@ -915,6 +927,7 @@ class App {
             for (int i = 1; i <= 3; ++i)
                 item(MF_STRING, i + 3, (L"Save to profile " + std::to_wstring(i)).c_str());
         } else {
+            item(saved.protect ? MF_CHECKED : MF_STRING, 10, L"Block clicks inside Clickory");
             item(saved.pinned ? MF_CHECKED : MF_STRING, 7, L"Always on top");
             item(saved.tray ? MF_CHECKED : MF_STRING, 8, L"Minimize to tray");
             AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
@@ -932,10 +945,15 @@ class App {
     void option(int choice) {
         if (choice >= 1 && choice <= 6)
             profile((choice - 1) % 3 + 1, choice > 3);
-        if (choice == 7 || choice == 8) {
+        if (choice == 7 || choice == 8 || choice == 10) {
             if (choice == 7) {
                 saved.pinned = !saved.pinned;
                 pin();
+            } else if (choice == 10) {
+                saved.protect = !saved.protect;
+                detail = saved.protect ? L"Clicking inside Clickory will stop the session."
+                                       : L"Clicks inside Clickory are allowed.";
+                InvalidateRect(hwnd, nullptr, FALSE);
             } else
                 saved.tray = !saved.tray;
             hasSaved = false;
@@ -963,11 +981,16 @@ class App {
             setNum(m, 0);
             setNum(s, period / 1000);
             setNum(ms, period % 1000);
+            custom = false;
             int jitter;
             if (!getNum(offset, jitter) || jitter >= period) {
                 setNum(offset, 0);
                 detail = L"Jitter reset to fit the new interval.";
-            }
+            } else if (jitter > 0)
+                detail = L"Random variation is on. Change it in Custom interval.";
+            else
+                detail = L"Speed set to " + std::to_wstring(speeds[id - ID_PRESET]) +
+                         (kind ? L" double clicks per second." : L" clicks per second.");
         } else if (id >= ID_MOUSE && id < ID_KIND)
             mouse = id - ID_MOUSE;
         else if (id >= ID_KIND && id < ID_MODE)
@@ -976,6 +999,14 @@ class App {
             mode = id - ID_MODE;
         else if (id >= ID_TARGET && id < ID_TARGET + 2)
             target = id - ID_TARGET;
+        if (id == ID_TARGET)
+            detail = L"Clicks follow the mouse pointer.";
+        if (id == ID_MODE)
+            detail = L"Clicking continues until you press Stop or F8.";
+        if (id == ID_TARGET + 1)
+            detail = L"Click Pick to choose a point, or enter X and Y.";
+        if (id == ID_MODE + 1)
+            detail = L"Enter the number of times to click.";
         if (id >= ID_MOUSE && id < ID_MODE)
             detail = kind ? L"Double sends two clicks per interval. CPS presets set intervals."
                           : L"Single sends one click per interval.";
@@ -1000,10 +1031,51 @@ class App {
             return;
         if (inTray || IsIconic(hwnd))
             return;
-        RECT strip{0, 0, px(CLIENT_W), px(90)};
+        RECT strip{0, 0, px(CLIENT_W), px(104)};
         InvalidateRect(hwnd, &strip, FALSE);
     }
+    void layoutChoices() {
+        auto visible = [](HWND v, bool show) {
+            if (((GetWindowLongW(v, GWL_STYLE) & WS_VISIBLE) != 0) != show)
+                ShowWindow(v, show ? SW_SHOWNA : SW_HIDE);
+        };
+        for (int i = 0; i < 5; ++i) {
+            visible(GetDlgItem(hwnd, ID_PRESET + i), !custom);
+            visible(units[i], custom);
+        }
+        for (auto v : {h, m, s, ms, offset})
+            visible(v, custom);
+        bool matched = false;
+        for (int i = 0; i < 5; ++i)
+            matched = matched || chosen(ID_PRESET + i);
+        SetWindowTextW(speedTitle, custom     ? L"Custom interval"
+                                   : !matched ? L"Choose a preset"
+                                   : kind     ? L"Double clicks per second"
+                                              : L"Clicks per second");
+        SetWindowTextW(timing, custom ? L"Speed presets" : L"Custom interval");
+        visible(count, mode != 0);
+        for (auto v : {pick, x, y, xLabel, yLabel})
+            visible(v, target != 0);
+        visible(GetDlgItem(hwnd, ID_TARGET + 1), !target);
+        for (auto& c : controls) {
+            int id = GetDlgCtrlID(c.hwnd);
+            if (id == ID_TARGET || id == ID_MODE || id == ID_MODE + 1) {
+                if (id == ID_TARGET) {
+                    c.w = target ? 65 : 141;
+                    SetWindowTextW(c.hwnd, target ? L"Cursor" : L"Follow cursor");
+                } else if (id == ID_MODE)
+                    c.w = mode ? 105 : 141;
+                else {
+                    c.x = mode ? 236 : 272;
+                    c.w = mode ? 68 : 140;
+                    SetWindowTextW(c.hwnd, mode ? L"Count" : L"Set count");
+                }
+                MoveWindow(c.hwnd, px(c.x), px(c.y), px(c.w), px(c.h), TRUE);
+            }
+        }
+    }
     void enableControls() {
+        layoutChoices();
         if (inTray)
             trayIcon(NIM_MODIFY);
         const bool idle = !running && !picker;
@@ -1103,6 +1175,15 @@ class App {
         Settings t;
         std::wstring error;
         if (!read(t, error, true)) {
+            if (!custom) {
+                bool matched = false;
+                for (int i = 0; i < 5; ++i)
+                    matched = matched || chosen(ID_PRESET + i);
+                if (!matched) {
+                    custom = true;
+                    layoutChoices();
+                }
+            }
             detail = error;
             InvalidateRect(hwnd, nullptr, FALSE);
             return;
@@ -1126,7 +1207,7 @@ class App {
         sampleClicks = 0;
         sampleTime = activeAt = GetTickCount64() + grace;
         status = grace ? L"Starting" : L"Running";
-        detail = grace ? L"Move the pointer outside Clickory. F8 cancels." : L"F8 stops clicking.";
+        detail = grace ? L"Move to your target. F8 cancels." : L"F8 stops clicking.";
         SetTimer(hwnd, LIVE_TIMER, 100, nullptr);
         enableControls();
         try {
@@ -1226,6 +1307,8 @@ class App {
         SetBkMode(dc, TRANSPARENT);
         for (const auto& c : controls) {
             int id = GetDlgCtrlID(c.hwnd);
+            if (!(GetWindowLongW(c.hwnd, GWL_STYLE) & WS_VISIBLE))
+                continue;
             if ((id >= ID_H && id <= ID_OFFSET) || id == ID_COUNT || id == ID_X || id == ID_Y) {
                 RECT box{px(c.x - 10), px(c.y - 6), px(c.x - 10) + px(c.w + 20),
                          px(c.y - 6) + px(31)};
@@ -1235,7 +1318,7 @@ class App {
         }
         drawHeader(dc);
         SetTextColor(dc, colors.muted);
-        RECT info{px(16), px(469), px(414), px(509)};
+        RECT info{px(18), px(472), px(412), px(510)};
         DrawTextW(dc, detail.c_str(), -1, &info, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
         SelectObject(dc, oldFont);
         if (previous) {
@@ -1264,22 +1347,27 @@ class App {
                       DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | align);
             SelectObject(dc, old);
         };
-        RECT dot{px(17), px(22), px(27), px(32)};
-        panel(dc, dot, px(5), colors.background, tone, tone);
+        text(18, 6, 212, 42, L"Clickory", colors.ink, metricFont);
+        const auto slate = RGB(21, 31, 46);
+        panel(dc, {px(18), px(54), px(412), px(100)}, px(10), colors.background, slate,
+              RGB(34, 49, 71));
+        panel(dc, {px(32), px(73), px(40), px(81)}, px(4), slate, tone, tone);
         auto state = waiting
-                         ? L"Starting in " + std::to_wstring((activeAt - now + 999) / 1000) + L" s"
+                         ? L"Starts in " + std::to_wstring((activeAt - now + 999) / 1000) + L" s"
                      : running && !stopping ? std::wstring(L"Running")
                                             : status;
-        text(36, 10, 200, 32, state, tone, titleFont);
-        text(16, 51, 70, 34, L"Live CPS", colors.muted, font);
-        text(84, 49, 95, 36, std::to_wstring(cps), colors.ink, metricFont);
-        text(210, 49, 143, 36, std::to_wstring(total.load()), colors.ink, metricFont, DT_RIGHT);
-        text(361, 51, 55, 34, L"Clicks", colors.muted, font);
-        SetDCBrushColor(dc, colors.border);
-        for (int line : {90, 234, 418}) {
-            RECT rule{px(16), px(line), px(414), px(line) + 1};
+        text(49, 54, 112, 46, state, tone, titleFont);
+        text(164, 54, 100, 46, std::to_wstring(cps) + L" CPS", colors.ink, titleFont, DT_CENTER);
+        text(273, 54, 126, 46, std::to_wstring(total.load()) + L" clicks", colors.ink, titleFont,
+             DT_RIGHT);
+        SetDCBrushColor(dc, RGB(48, 64, 85));
+        for (int col : {160, 268}) {
+            RECT rule{px(col), px(67), px(col) + 1, px(87)};
             FillRect(dc, &rule, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         }
+        SetDCBrushColor(dc, colors.border);
+        RECT rule{px(18), px(195), px(412), px(195) + 1};
+        FillRect(dc, &rule, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     }
     static LRESULT CALLBACK fieldProc(HWND v, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
                                       DWORD_PTR data) {
@@ -1361,7 +1449,7 @@ class App {
                         : primary       ? RGB(99, 161, 255)
                                         : colors.border;
         if (active) {
-            fill = RGB(25, 51, 86);
+            fill = RGB(23, 58, 110);
             if (GetFocus() != v)
                 edge = RGB(45, 115, 208);
         }
@@ -1372,9 +1460,9 @@ class App {
         panel(dc, r, px(7), colors.background, fill, edge);
         auto old = SelectObject(dc, isButton && (v == start || v == stop) ? titleFont : font);
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, !enabled                ? RGB(130, 138, 152)
-                         : v == key || v == pick ? RGB(140, 191, 255)
-                                                 : colors.ink);
+        SetTextColor(dc, !enabled                               ? RGB(130, 138, 152)
+                         : v == key || v == pick || v == timing ? RGB(140, 191, 255)
+                                                                : colors.ink);
         wchar_t text[100]{};
         GetWindowTextW(v, text, 100);
         if (v == stop) {
@@ -1544,11 +1632,23 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (code == BN_CLICKED) {
-            if (id == ID_PROFILES || id == ID_OPTIONS)
+            if (id == ID_TIMING && !app->running && !app->picker) {
+                app->custom = !app->custom;
+                app->detail = app->custom
+                                  ? L"Set the time between clicks. Jitter adds random variation."
+                                  : L"Choose a speed to replace the custom interval.";
+                app->enableControls();
+            } else if (id == ID_PROFILES || id == ID_OPTIONS)
                 app->menu(id == ID_PROFILES);
-            else if (id >= ID_PRESET && id < ID_TARGET + 2)
+            else if (id >= ID_PRESET && id < ID_TARGET + 2) {
                 app->segment(id);
-            else if (id == ID_START)
+                if (id == ID_TARGET + 1)
+                    SetFocus(app->pick);
+                if (id == ID_MODE + 1) {
+                    SetFocus(app->count);
+                    SendMessageW(app->count, EM_SETSEL, 0, -1);
+                }
+            } else if (id == ID_START)
                 app->begin(true);
             else if (id == ID_STOP)
                 app->requestStop();
@@ -1562,7 +1662,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(reinterpret_cast<HWND>(lp), nullptr, FALSE);
                 if (id == ID_DELAY) {
                     app->detail = app->selected(app->delay) == 0
-                                      ? L"Auto delay: 1 s with Start, instant with the hotkey."
+                                      ? L"Start waits 1 second. The hotkey starts immediately."
                                       : L"Countdown applies to both Start and the hotkey.";
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }

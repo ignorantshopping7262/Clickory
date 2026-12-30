@@ -53,6 +53,12 @@ int main() {
     ShowWindow(w, SW_SHOW);
     pump(100);
     auto press = [&](int id) { SendMessageW(GetDlgItem(w, id), BM_CLICK, 0, 0); };
+    CHECK(!a.saved.protect && !IsWindowVisible(a.h) && !IsWindowVisible(a.count));
+    press(ID_TIMING);
+    CHECK(IsWindowVisible(a.ms) && IsWindowVisible(a.offset) &&
+          !IsWindowVisible(GetDlgItem(w, ID_PRESET)));
+    press(ID_TIMING);
+    CHECK(!IsWindowVisible(a.ms));
     for (int i = 0; i < 5; ++i) {
         press(ID_PRESET + i);
         CHECK(a.read(tmp, a.detail, false) && clickory::interval(tmp) == 1000 / speeds[i]);
@@ -64,6 +70,11 @@ int main() {
         a.profile(i, false);
         CHECK(a.chosen(ID_PRESET + i - 1));
     }
+    a.option(10);
+    a.profile(1, false);
+    CHECK(a.saved.protect);
+    a.option(10);
+    CHECK(!a.saved.protect);
     press(ID_MOUSE + 2);
     press(ID_KIND + 1);
     press(ID_MODE + 1);
@@ -99,6 +110,11 @@ int main() {
     a.setNum(a.x, r.left + 40);
     a.setNum(a.y, r.top + 40);
     press(ID_PRESET + 4);
+    a.setNum(a.count, 1);
+    press(ID_START);
+    pump(160);
+    CHECK(!a.running && a.total == 2);
+    a.option(10);
     press(ID_START);
     pump(160);
     CHECK(!a.running && !a.total.load() && a.detail.find(L"Unsafe") != std::wstring::npos);
@@ -106,7 +122,9 @@ int main() {
     CHECK(GetCursorPos(&cursor));
     SetWindowPos(w, HWND_TOPMOST, cursor.x - 30, cursor.y - 30, 0, 0, SWP_NOSIZE);
     press(ID_TARGET);
-    CHECK(a.read(tmp, a.detail, false) && ownTarget(tmp, w));
+    CHECK(a.read(tmp, a.detail, false) && unsafeTarget(tmp, w));
+    tmp.protect = 0;
+    CHECK(!unsafeTarget(tmp, w));
     SetWindowPos(w, HWND_NOTOPMOST, 20, 20, 0, 0, SWP_NOSIZE);
     press(ID_TARGET + 1);
     a.setNum(a.x, 5);
@@ -126,7 +144,7 @@ int main() {
     CHECK(!a.running && a.total > 0);
     SendMessageW(w, WM_CLOSE, 0, 0);
     CHECK(loadSettings(a.path, tmp) == LoadResult::Ok && tmp.tray && tmp.key == VK_F23 &&
-          tmp.delay == 0);
+          tmp.delay == 0 && tmp.protect);
     CHECK(DeleteFileW(a.path.c_str()));
     for (int i = 1; i <= 3; i++)
         CHECK(DeleteFileW(a.slotPath(i).c_str()));

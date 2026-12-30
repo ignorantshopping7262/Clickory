@@ -8,7 +8,7 @@
 
 namespace updates {
 using Version = std::array<int, 3>;
-constexpr Version current{1, 3, 0};
+constexpr Version current{1, 4, 0};
 constexpr wchar_t repo[] = L"/ignorantshopping7262/Clickory/releases/";
 constexpr wchar_t github[] = L"github.com";
 constexpr wchar_t storage[] = L"release-assets.githubusercontent.com";
